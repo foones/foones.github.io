@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>civ</title>
+<style>
+  html, body {
+    margin: 0;
+    height: 100%;
+    background: #000;
+    overflow: hidden;
+  }
+  body {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  canvas {
+    image-rendering: pixelated;
+    image-rendering: crisp-edges;
+  }
+  noscript {
+    color: #ccc;
+    font-family: monospace;
+  }
+</style>
+</head>
+<body>
+<canvas id="screen"></canvas>
+<noscript>This game needs JavaScript.</noscript>
+<script src="js/font.js"></script>
+<script src="js/tables.js"></script>
+<script src="js/rules.js"></script>
+<script src="js/map.js"></script>
+<script src="js/economy.js"></script>
+<script src="js/game.js"></script>
+<script src="js/ai.js"></script>
+<script src="js/screen.js"></script>
+<script src="js/ui.js"></script>
+<script src="js/views.js"></script>
+<script src="js/help.js"></script>
+<script>
+  (function () {
+    var canvas = document.getElementById('screen');
+    /* Whole-pixel scaling keeps the font sharp */
+    function fit() {
+      var s = Math.min(window.innerWidth / SCREEN_WIDTH,
+                       window.innerHeight / SCREEN_HEIGHT);
+      if (s >= 1) s = Math.floor(s);
+      canvas.style.width = Math.floor(SCREEN_WIDTH * s) + 'px';
+      canvas.style.height = Math.floor(SCREEN_HEIGHT * s) + 'px';
+    }
+    window.addEventListener('resize', fit);
+    UI.init(canvas);
+    fit();
+  })();
+</script>
+</body>
+</html>
