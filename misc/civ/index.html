@@ -8,16 +8,15 @@
     margin: 0;
     height: 100%;
     background: #000;
-    overflow: hidden;
   }
   body {
     display: flex;
-    align-items: center;
-    justify-content: center;
   }
+  /* Centered, and scrollable when zoomed in beyond the window */
   canvas {
-    image-rendering: pixelated;
-    image-rendering: crisp-edges;
+    display: block;
+    margin: auto;
+    flex: none;
   }
   noscript {
     color: #ccc;
@@ -40,20 +39,7 @@
 <script src="js/views.js"></script>
 <script src="js/help.js"></script>
 <script>
-  (function () {
-    var canvas = document.getElementById('screen');
-    /* Whole-pixel scaling keeps the font sharp */
-    function fit() {
-      var s = Math.min(window.innerWidth / SCREEN_WIDTH,
-                       window.innerHeight / SCREEN_HEIGHT);
-      if (s >= 1) s = Math.floor(s);
-      canvas.style.width = Math.floor(SCREEN_WIDTH * s) + 'px';
-      canvas.style.height = Math.floor(SCREEN_HEIGHT * s) + 'px';
-    }
-    window.addEventListener('resize', fit);
-    UI.init(canvas);
-    fit();
-  })();
+  UI.init(document.getElementById('screen'));
 </script>
 </body>
 </html>

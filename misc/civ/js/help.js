@@ -107,7 +107,9 @@ UI.helpPageLines = function (page) {
            'too. Moving into an enemy attacks it.');
       blank();
       head('Unit orders');
-      para('`c` found a city   `f` fortify   `r` build road (or railroad, ' +
+      para('`c` found a city   `f` fortify   `s` sentry (sleep until an ' +
+           'enemy comes close; in a city, board the next ship that sails)   ' +
+           '`x` wake the units on board a ship   `r` build road (or railroad, ' +
            'once there is a road)   `i` irrigate   `m` mine   `Space` done ' +
            'for this turn   `w` wait (come back to it later)   `D` (shift-d) ' +
            'disband   `Tab` next unit   `Esc` map mode');
@@ -120,7 +122,10 @@ UI.helpPageLines = function (page) {
       head('Anywhere');
       para('`v` city view (the city under the cursor, or your first)   `e` ' +
            'empire overview: rates, cities, spaceship   `t` choose research   ' +
-           '`o` message log   `?` or `F1` this civilopedia');
+           '`o` message log   `?` or `F1` this civilopedia.  The screen fills ' +
+           'the window; the browser zoom (Ctrl +/-) makes it bigger or ' +
+           'smaller.  `F2` switches to sizes in steps that keep every pixel ' +
+           'of the letters exact (and back).');
       blank();
       head('City view');
       para('Moving keys move the tile cursor.  `Space` or `Enter` works or ' +
@@ -152,7 +157,8 @@ UI.helpPageLines = function (page) {
                       (!u.obsoleteBy || !hasTech(civ, UNIT[u.obsoleteBy].tech));
         if (current) name = '`' + name + '`';
         return name + padLeft(u.attack, 3) + padLeft(u.defense, 3) +
-               padLeft(u.moves, 3) + padLeft(u.cost, 5) + '  ' +
+               padLeft(u.moves, 3) + padLeft(u.cost, 5) +
+               (u.sea ? padLeft(u.capacity || '-', 4) : '') + '  ' +
                padRight(techName(u.tech), 19) +
                (u.sea ? '' : padRight(notes.join(', '), 20));
       };
@@ -162,16 +168,19 @@ UI.helpPageLines = function (page) {
               padLeft('M', 3) + padLeft('Cost', 5) + '  ' +
               padRight('Requires', 19) + padRight('Notes', 20) + '  ' +
               padRight('  Ship', 16) + padLeft('A', 3) + padLeft('D', 3) +
-              padLeft('M', 3) + padLeft('Cost', 5) + '  Requires', COL_HEADING]);
+              padLeft('M', 3) + padLeft('Cost', 5) + padLeft('Cap', 4) +
+              '  Requires', COL_HEADING]);
       for (var k = 0; k < Math.max(land.length, sea.length); k++) {
         var left = land[k] ? row(land[k]) : repeat(' ', 70);
         var right = sea[k] ? row(sea[k]) : '';
         v.push([left + '  ' + right, COL_WHITE]);
       }
-      blank();
-      para('Ships carry no troops, but explore the seas and fight other ' +
-           'ships. Every unit costs 1 shield of upkeep beyond the free ones; ' +
-           'Settlers also eat 1 food.');
+      para('`Cap`: land units a ship carries. They board by moving onto ' +
+           'your ship at sea, or when sentried (`s`) in a city the ship sails ' +
+           'from; they wake in a city or when it stops by land (`x` wakes ' +
+           'them). They cannot attack from it, do not defend it and drown if ' +
+           'it sinks. Upkeep: 1 shield a unit beyond the free ones; Settlers ' +
+           'also eat 1 food.');
       break;
 
     case 'Combat':

@@ -41,6 +41,10 @@ var AI_SHIP = {structurals: 4, components: 3, modules: 1};
 var UNREACHABLE = 0x3fffffff;
 var SETTLER_RANGE_TURNS = 12;
 var MAX_STEPS = 12;
+/* Ships that carry settlers to other islands, best first */
+var AI_CARRIERS = ['Transport', 'Galleon', 'Caravel', 'Trireme'];
+var FERRY_WAIT_TURNS = 3;
+var AI_MAX_CITIES = 14;      /* in port for more settlers; at the coast */
 
 /* Probability that the attacker wins a fight to the death, where each
  * round the defender loses one hit point with probability p */
@@ -60,6 +64,9 @@ function AIPlayer(game, id) {
   this.game = game;
   this.id = id;
   this.settlerTargets = {};      /* unit id -> position */
+  this.ferryTargets = {};        /* ship id -> {site, landing} */
+  this.ferryWait = {};           /* ship id -> turns spent waiting */
+  this.badSites = {};            /* position -> turn until which to skip */
 }
 
 (function () {
@@ -272,6 +279,7 @@ function AIPlayer(game, id) {
     if (!launchProblem(civ.spaceship) && this.shipComplete() &&
         civ.spaceship.launched === null)
       this.game.launchSpaceship(this.id);
+    this.planColonies();
     this.manageResearch();
     this.manageRates();
     this.manageCities();
@@ -279,6 +287,8 @@ function AIPlayer(game, id) {
     this.disbandBurdens(this.assignGarrisons());
     this.moveMilitary(this.assignGarrisons());
     this.moveShips();
+    /* Settlers that a ship brought to the coast go ashore */
+    this.moveSettlers();
   };
 
   A.shipComplete = function () {
@@ -302,7 +312,8 @@ function AIPlayer(game, id) {
       if (r.unitUpkeep === 0 || r.shieldSurplus >= 3) return;
       if (war && r.shieldSurplus >= 1) return;
       var spare = self.ownUnits().filter(function (u) {
-        return u.home === city.id && isMilitary(u) && !(u.id in garrisons);
+        return u.home === city.id && isMilitary(u) && !(u.id in garrisons) &&
+               !UNIT[u.type].sea;
       }).sort(function (a, b) {
         return (UNIT[a.type].attack + UNIT[a.type].defense) -
                (UNIT[b.type].attack + UNIT[b.type].defense);
@@ -317,7 +328,10 @@ function AIPlayer(game, id) {
     var civ = this.civ(), available = availableResearch(civ);
     if (available.length === 0) return;
     if (civ.researching && available.indexOf(civ.researching) >= 0) return;
-    var choice = AI_RESEARCH.filter(function (t) {
+    /* Islands to settle and no ships yet: Map Making first */
+    var order = !this.homeRoom && this.ownCities().length >= 3 ?
+                ['MapMaking'].concat(AI_RESEARCH) : AI_RESEARCH;
+    var choice = order.filter(function (t) {
       return available.indexOf(t) >= 0;
     })[0] || available[0];
     this.game.setResearch(this.id, choice);
@@ -423,6 +437,17 @@ function AIPlayer(game, id) {
     if (empire.settlers === 0 && city.size >= 2 && r.foodSurplus <= 0 &&
         (makingSettlers || empire.settlersInProduction === 0))
       return settlers;
+
+    /* 4. A ship to carry settlers to other islands */
+    var carrier = this.bestCarrier(city);
+    if ((this.wantFerry || this.wantExplorer) && carrier && city.coastal &&
+        r.shieldSurplus >= 2 &&
+        this.carriers().length === 0 &&
+        !this.ownCities().some(function (c) {
+          return c !== city && c.production.kind === 'unit' &&
+                 UNIT[c.production.id].capacity > 0;
+        }))
+      return carrier;
 
     /* 4. Expand */
     if (empire.wantsSettlers() && r.foodSurplus >= 1 &&
@@ -581,6 +606,18 @@ function AIPlayer(game, id) {
     }).map(function (u) { return u.id; });
     for (var id in this.settlerTargets)
       if (ids.indexOf(+id) < 0) delete this.settlerTargets[id];
+    /* Settlers waiting for a ship give up when there is land at home again,
+     * or no ship to wait for */
+    var g = this.game, noShip = this.carriers().length === 0 &&
+      !this.ownCities().some(function (c) {
+        return c.production.kind === 'unit' && UNIT[c.production.id].capacity > 0;
+      });
+    ids.forEach(function (id) {
+      var u = g.unitById(id);
+      if (u.orders === 'Sentry' && !g.aboard(u) &&
+          (self.homeRoom || noShip || self.overseas === null))
+        u.orders = 'None';
+    });
     ids.forEach(function (id) {
       for (var k = 0; k < MAX_STEPS; k++) {
         var u = self.game.unitById(id);
@@ -603,6 +640,8 @@ function AIPlayer(game, id) {
     delete this.settlerTargets[unit.id];
     var paths = this.paths(unit);
     var target = this.chooseSite(unit, paths);
+    if (target === null && g.aboard(unit)) return false;
+    if (target === null && this.goToPort(unit, paths)) return false;
     if (target === null) return this.improveTerrain(unit, paths);
     if (target === unit.pos) {
       g.buildCity(this.id, unit.id, '');
@@ -827,7 +866,13 @@ function AIPlayer(game, id) {
     var ids = this.ownUnits().filter(function (u) {
       return UNIT[u.type].sea;
     }).map(function (u) { return u.id; });
+    for (var id in this.ferryTargets)
+      if (ids.indexOf(+id) < 0) delete this.ferryTargets[id];
     ids.forEach(function (id) {
+      if (UNIT[self.game.unitById(id).type].capacity > 0) {
+        self.moveFerry(id);
+        return;
+      }
       for (var k = 0; k < MAX_STEPS; k++) {
         var u = self.game.unitById(id);
         if (!u || u.moves === 0) break;
@@ -846,6 +891,254 @@ function AIPlayer(game, id) {
         }
       }
     });
+  };
+
+  /*** Colonies overseas ***/
+
+  /* Known land split into islands: a label per tile, -1 for sea or the
+   * unknown */
+  A.labelLand = function () {
+    var map = this.game.map, n = map.tiles.length, self = this;
+    var label = new Int32Array(n).fill(-1), next = 0;
+    for (var i = 0; i < n; i++) {
+      if (label[i] >= 0 || !this.knownLand(i)) continue;
+      label[i] = next;
+      var stack = [i];
+      while (stack.length > 0) {
+        map.neighborhood(stack.pop()).forEach(function (j) {
+          if (label[j] < 0 && self.knownLand(j)) {
+            label[j] = next;
+            stack.push(j);
+          }
+        });
+      }
+      next++;
+    }
+    this.land = label;
+  };
+
+  /* Whether there is still a site for a city on our islands, and the best
+   * known site on an island where we have none */
+  A.planColonies = function () {
+    var home = {}, self = this, turn = this.game.turn, map = this.game.map;
+    var cities = this.ownCities();
+    /* A big empire wants no more cities (see wantsSettlers) */
+    if (cities.length >= AI_MAX_CITIES) {
+      this.homeRoom = true;
+      this.overseas = null;
+      this.wantFerry = this.wantExplorer = false;
+      if (!this.land) this.labelLand();
+      return;
+    }
+    /* The survey is slow on big maps: every few turns, unless plans fail */
+    if (this.colonyTurn !== undefined && turn - this.colonyTurn < 3 &&
+        (this.overseas === null || !(this.badSites[this.overseas] > turn)))
+      return;
+    this.colonyTurn = turn;
+    this.labelLand();
+    cities.forEach(function (c) { home[self.land[c.pos]] = true; });
+    this.homeRoom = false;
+    this.overseas = null;
+    var bs = 45;
+    for (var p = 0; p < this.land.length; p++) {
+      var l = this.land[p];
+      if (l < 0) continue;
+      if (home[l] && this.homeRoom) continue;
+      if (!home[l] && (this.badSites[p] > turn ||
+                       this.enemyUnitsAt(p).length > 0)) continue;
+      var v = this.siteValue(p);
+      if (v === null) continue;
+      /* Room at home: what settlers would walk to */
+      if (home[l]) {
+        if (v > 45 && cities.some(function (c) {
+              return self.land[c.pos] === l && map.distance(c.pos, p) <= 10;
+            })) this.homeRoom = true;
+      }
+      else if (v > bs) { this.overseas = p; bs = v; }
+    }
+    this.wantFerry = cities.length > 0 && !this.homeRoom &&
+                     this.overseas !== null;
+    /* No room and no known island to settle: a ship should look for one */
+    this.wantExplorer = cities.length >= 3 && !this.homeRoom &&
+                        this.overseas === null;
+  };
+
+  A.carriers = function () {
+    return this.ownUnits().filter(function (u) {
+      return UNIT[u.type].capacity > 0;
+    });
+  };
+
+  A.bestCarrier = function (city) {
+    for (var k = 0; k < AI_CARRIERS.length; k++)
+      if (canBuild(this.game, this.civ(), city, P('unit', AI_CARRIERS[k])))
+        return P('unit', AI_CARRIERS[k]);
+    return null;
+  };
+
+  /* A settler with nothing to do at home waits for a ship in a port of its
+   * island: where a ship is, or the nearest. True if it has orders. */
+  A.goToPort = function (unit, paths) {
+    if (!this.wantFerry) return false;
+    var g = this.game, self = this, ships = this.carriers();
+    var building = this.ownCities().some(function (c) {
+      return c.production.kind === 'unit' && UNIT[c.production.id].capacity > 0;
+    });
+    if (ships.length === 0 && !building) return false;
+    var best = null, bs = 0;
+    this.ownCities().forEach(function (c) {
+      if (!c.coastal || paths.dist[c.pos] === UNREACHABLE) return;
+      var waiting = g.unitsAt(c.pos).filter(function (u) {
+        return u.owner === self.id && UNIT[u.type].settler &&
+               u.orders === 'Sentry';
+      }).length;
+      var room = ships.some(function (s) { return s.pos === c.pos; }) ? 8 : 2;
+      if (waiting >= room) return;
+      var score = paths.dist[c.pos] -
+                  (ships.some(function (s) { return s.pos === c.pos; }) ? 30 : 0);
+      if (best === null || score < bs) { best = c; bs = score; }
+    });
+    if (!best) return false;
+    if (best.pos === unit.pos) {
+      g.giveOrders(this.id, unit.id, 'Sentry');
+      return true;
+    }
+    var next = this.firstStep(paths, best.pos);
+    if (next === null) return false;
+    this.move(unit, next);
+    return true;
+  };
+
+  /* The ocean tile nearest a site, next to its island, that a ship reaches */
+  A.landingFor = function (site, paths) {
+    var map = this.game.map, best = null, bs = 0, label = this.land[site];
+    for (var dy = -3; dy <= 3; dy++)
+      for (var dx = -3; dx <= 3; dx++) {
+        var j = map.wrap(site, dx, dy);
+        if (j < 0 || paths.dist[j] === UNREACHABLE ||
+            map.tiles[j].type !== 'Ocean' || this.cityAt(j)) continue;
+        var self = this;
+        if (!map.neighborhood(j).some(function (c) {
+          return self.land[c] === label;
+        })) continue;
+        var score = map.distance(j, site) * 1000 + paths.dist[j];
+        if (best === null || score < bs) { best = j; bs = score; }
+      }
+    return best;
+  };
+
+  /* A ship carrying settlers: waits in port for them, sails to the island
+   * of the chosen site and wakes them at its coast, then comes back */
+  A.moveFerry = function (id) {
+    var g = this.game, self = this, turn = g.turn;
+    for (var k = 0; k < MAX_STEPS; k++) {
+      var ship = g.unitById(id);
+      if (!ship || ship.moves === 0) return;
+      var cargo = g.cargo(ship), target = this.ferryTargets[id];
+      var paths = this.paths(ship);
+      if (g.cityAt(ship.pos) && !target) {
+        var waiting = g.unitsAt(ship.pos).filter(function (u) {
+          return u.owner === self.id && UNIT[u.type].settler &&
+                 u.orders === 'Sentry';
+        });
+        var wait = this.ferryWait[id] || 0;
+        var full = waiting.length >= Math.min(2, UNIT[ship.type].capacity);
+        if (waiting.length === 0 || (!full && wait < FERRY_WAIT_TURNS) ||
+            this.overseas === null) {
+          if (waiting.length > 0) this.ferryWait[id] = wait + 1;
+          else if (this.wantFerry ? this.parkShip(ship, paths)
+                                  : this.exploreOrPark(ship, paths)) continue;
+          else return;
+          g.skipUnit(this.id, id);
+          return;
+        }
+        var landing = this.landingFor(this.overseas, paths);
+        if (landing === null) {
+          this.badSites[this.overseas] = turn + 30;
+          g.skipUnit(this.id, id);
+          return;
+        }
+        target = this.ferryTargets[id] = {site: this.overseas, landing: landing};
+        this.ferryWait[id] = 0;
+      }
+      /* (In port the sentried settlers board as the ship sails) */
+      if (cargo.length === 0 && !(target && g.cityAt(ship.pos))) {
+        /* Empty: back to a port, or exploring while there is nobody to
+         * carry */
+        delete this.ferryTargets[id];
+        if (this.wantFerry ? this.parkShip(ship, paths)
+                           : this.exploreOrPark(ship, paths)) continue;
+        return;
+      }
+      if (!target || this.land[target.site] < 0) {
+        /* Lost track of the plan (a reload): any site overseas will do */
+        var landing2 = this.overseas !== null ?
+                       this.landingFor(this.overseas, paths) : null;
+        if (landing2 === null) {
+          if (this.parkShip(ship, paths)) continue;
+          return;
+        }
+        target = this.ferryTargets[id] = {site: this.overseas, landing: landing2};
+      }
+      var island = this.land[target.site];
+      var ashore = g.map.neighborhood(ship.pos).some(function (c) {
+        return self.land[c] === island && self.enemyUnitsAt(c).length === 0;
+      });
+      if (ashore) {
+        /* At the coast: the settlers go ashore; if they cannot, try
+         * another island after a while */
+        cargo.forEach(function (u) {
+          if (u.orders === 'Sentry') u.orders = 'None';
+        });
+        this.ferryWait[id] = (this.ferryWait[id] || 0) + 1;
+        if (this.ferryWait[id] > FERRY_WAIT_TURNS) {
+          this.badSites[target.site] = turn + 30;
+          delete this.ferryTargets[id];
+          this.ferryWait[id] = 0;
+        }
+        g.skipUnit(this.id, id);
+        return;
+      }
+      var next = this.firstStep(paths, target.landing);
+      if (next === null || !this.move(ship, next)) {
+        this.badSites[target.site] = turn + 30;
+        delete this.ferryTargets[id];
+        g.skipUnit(this.id, id);
+        return;
+      }
+    }
+  };
+
+  /* Both move the ship one step; true if it moved */
+  A.exploreOrPark = function (ship, paths) {
+    var t = this.explorationTarget(paths);
+    if (t === null || t === ship.pos) return this.parkShip(ship, paths);
+    var next = this.firstStep(paths, t);
+    if (next !== null && this.move(ship, next)) return true;
+    return this.parkShip(ship, paths);
+  };
+
+  /* An idle ship goes to the port where settlers wait, or the nearest */
+  A.parkShip = function (ship, paths) {
+    var g = this.game, self = this, best = null, bs = 0;
+    this.ownCities().forEach(function (c) {
+      var d = paths.dist[c.pos];
+      if (d === UNREACHABLE) return;
+      var waiting = g.unitsAt(c.pos).some(function (u) {
+        return u.owner === self.id && UNIT[u.type].settler &&
+               u.orders === 'Sentry';
+      });
+      var score = d - (waiting ? 1000 : 0);
+      if (best === null || score < bs) { best = c.pos; bs = score; }
+    });
+    if (best === null || best === ship.pos) {
+      g.skipUnit(this.id, ship.id);
+      return false;
+    }
+    var next = this.firstStep(paths, best);
+    if (next !== null && this.move(ship, next)) return true;
+    g.skipUnit(this.id, ship.id);
+    return false;
   };
 
   /*** Summary of the empire, used to balance production ***/
@@ -880,16 +1173,17 @@ function AIPlayer(game, id) {
         return prodEq(c.production, settlersP);
       }).length,
       attackers: units.filter(function (u) {
-        return isMilitary(u) && !(u.id in garrisons);
+        return isMilitary(u) && !(u.id in garrisons) && !UNIT[u.type].sea;
       }).length,
       atWar: this.atWar(),
       wonderCity: wonderCity ? wonderCity.id : null,
-      roomToExpand: room || (cities.length < 3 && this.game.turn < 40),
+      roomToExpand: room || (cities.length < 3 && this.game.turn < 40) ||
+                    (this.wantFerry && this.carriers().length > 0),
       turn: this.game.turn,
       spaceCities: this.spaceCities(cities)
     };
     e.wantsSettlers = function () {
-      var target = Math.min(4 + Math.floor(e.turn / 15), 14);
+      var target = Math.min(4 + Math.floor(e.turn / 15), AI_MAX_CITIES);
       return e.roomToExpand && e.cities + e.settlers < target &&
              e.settlers < 3;
     };

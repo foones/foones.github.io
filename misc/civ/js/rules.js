@@ -292,7 +292,7 @@ function year(turn) {
 var ORDERS_TEXT = {
   None: '', Fortified: 'fortified', BuildRoad: 'building road',
   BuildRailroad: 'building railroad', BuildIrrigation: 'irrigating',
-  BuildMine: 'mining'
+  BuildMine: 'mining', Sentry: 'sentried'
 };
 
 function describeMoves(unit) {

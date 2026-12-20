@@ -211,15 +211,110 @@ Game.prototype.revealAll = function (p) {
 Game.prototype.createUnit = function (p, type, pos, home, veteran) {
   var unit = {id: this.nextUnitId++, owner: p, type: type, pos: pos,
               moves: 0, hp: MAX_HP, veteran: veteran, orders: 'None',
-              work: 0, home: home};
+              work: 0, home: home, ship: null};
   unit.moves = this.fullMoves(unit);
   this.units.push(unit);
   this.reveal(p, pos, VISIBILITY);
   return unit;
 };
 
+/* Removes a unit; the units a ship carries at sea go down with it */
 Game.prototype.removeUnit = function (id) {
-  this.units = this.units.filter(function (u) { return u.id !== id; });
+  var ship = this.unitById(id);
+  var drowned = ship && UNIT[ship.type].sea && this.atSea(ship.pos) ?
+                this.cargo(ship) : [];
+  this.units = this.units.filter(function (u) {
+    if (u.ship === id) u.ship = null;
+    return u.id !== id && drowned.indexOf(u) < 0;
+  });
+  if (drowned.length > 0)
+    this.notify(ship.owner, drowned.length === 1 ?
+                'A unit on board the ' + UNIT[ship.type].name + ' drowned.' :
+                drowned.length + ' units on board the ' + UNIT[ship.type].name +
+                ' drowned.');
+};
+
+/*** Ships and their cargo ***/
+
+/* At sea: on an ocean tile, which cities never are */
+Game.prototype.atSea = function (pos) {
+  return this.map.at(pos).type === 'Ocean' && !this.cityAt(pos);
+};
+
+/* Whether a land unit is on board a ship out at sea */
+Game.prototype.aboard = function (u) {
+  return !UNIT[u.type].sea && u.ship !== null && u.ship !== undefined &&
+         this.atSea(u.pos);
+};
+
+/* The land units a ship carries */
+Game.prototype.cargo = function (ship) {
+  return this.units.filter(function (u) {
+    return u.ship === ship.id && u.pos === ship.pos;
+  });
+};
+
+Game.prototype.freeSpace = function (ship) {
+  return UNIT[ship.type].capacity - this.cargo(ship).length;
+};
+
+/* An own ship at a position with room for one more unit */
+Game.prototype.shipWithRoom = function (p, pos) {
+  var best = null;
+  this.units.forEach(function (u) {
+    if (u.owner === p && u.pos === pos && UNIT[u.type].sea &&
+        this.freeSpace(u) > 0 && (!best || this.freeSpace(u) > this.freeSpace(best)))
+      best = u;
+  }, this);
+  return best;
+};
+
+/* Before a ship sails from a city: units sentried there go on board, as
+ * many as fit; others that had come with it stay */
+Game.prototype.embark = function (ship) {
+  if (!this.cityAt(ship.pos)) return;
+  var room = UNIT[ship.type].capacity;
+  var here = this.units.filter(function (u) {
+    return u.owner === ship.owner && u.pos === ship.pos && !UNIT[u.type].sea;
+  });
+  /* Those already on this ship first */
+  here.sort(function (a, b) {
+    return (b.ship === ship.id) - (a.ship === ship.id);
+  });
+  here.forEach(function (u) {
+    var ready = u.orders === 'Sentry' &&
+                (u.ship === ship.id || u.ship === null || u.ship === undefined ||
+                 !this.unitById(u.ship) || this.unitById(u.ship).pos !== u.pos);
+    if (ready && room > 0) {
+      u.ship = ship.id;
+      room--;
+    } else if (u.ship === ship.id) {
+      u.ship = null;
+    }
+  }, this);
+};
+
+/* Wakes the units a ship carries, for them to go ashore */
+Game.prototype.wakeCargo = function (p, id) {
+  var ship = this.ownUnit(p, id);
+  if (!ship) return 'no such unit';
+  var cargo = this.cargo(ship);
+  if (cargo.length === 0) return 'this unit carries nothing';
+  cargo.forEach(function (u) {
+    if (u.orders === 'Sentry') u.orders = 'None';
+  });
+  return null;
+};
+
+/* Sentried units on land wake up when enemies come close */
+Game.prototype.wakeSentries = function (p) {
+  var map = this.map, units = this.units;
+  units.forEach(function (u) {
+    if (u.owner !== p || u.orders !== 'Sentry' || this.atSea(u.pos)) return;
+    if (units.some(function (e) {
+          return e.owner !== p && map.distance(e.pos, u.pos) <= 1;
+        })) u.orders = 'None';
+  }, this);
 };
 
 /* Recompute every city of a player and the civilization totals */
@@ -310,6 +405,7 @@ Game.prototype.upkeep = function (p) {
 };
 
 Game.prototype.upkeepUnits = function (p) {
+  this.wakeSentries(p);
   this.ownUnits(p).forEach(function (u) {
     var full = this.fullMoves(u);
     /* Units that rested heal */
@@ -580,40 +676,79 @@ Game.prototype.moveUnit = function (p, id, dx, dy) {
   var from = unit.pos, to = this.map.wrap(from, dx, dy);
   if (to < 0) return 'out of map bounds';
 
+  var info = UNIT[unit.type], onBoard = this.aboard(unit);
+
   /* Attack? */
-  if (this.units.some(function (u) { return u.owner !== p && u.pos === to; }))
+  if (this.units.some(function (u) { return u.owner !== p && u.pos === to; })) {
+    if (onBoard) return 'units must land before attacking';
     return this.attack(p, unit, to);
+  }
 
   /* Capture an empty city? */
   var city = this.cityAt(to);
-  var info = UNIT[unit.type];
   if (city && city.owner !== p) {
     if (info.sea || info.attack === 0)
       return 'only land military units can capture cities';
+    if (onBoard) return 'units must land before capturing a city';
     return this.captureCity(p, unit, city);
   }
 
-  /* Ships may enter their own cities */
-  var target = this.map.at(to);
+  /* Ships may enter their own cities; land units may board a ship */
+  var target = this.map.at(to), ship = null;
+  if (!info.sea && target.type === 'Ocean' && !city) {
+    ship = this.shipWithRoom(p, to);
+    if (!ship)
+      return this.units.some(function (u) {
+        return u.owner === p && u.pos === to && UNIT[u.type].sea;
+      }) ? 'there is no room on board' : 'cannot move over this kind of terrain';
+  }
   var walkable = info.sea ? target.type === 'Ocean' : target.type !== 'Ocean';
-  if (!walkable && !city) return 'cannot move over this kind of terrain';
+  if (!walkable && !city && !ship) return 'cannot move over this kind of terrain';
 
   /* Roads cost a third of a move, railroads nothing. Cities count as both */
   var src = this.map.at(from);
   var inFrom = !!this.cityAt(from), inTo = !!city;
   var cost;
-  if (info.sea) cost = MOVE_FRAC;
+  if (info.sea || ship) cost = MOVE_FRAC;
   else if ((src.rail || inFrom) && (target.rail || inTo) &&
            (src.rail || target.rail)) cost = 0;
   else if ((src.road || inFrom) && (target.road || inTo)) cost = 1;
   else cost = TERRAIN_MOVES[target.type] * MOVE_FRAC;
 
+  var cargo = [];
+  if (info.sea) {
+    this.embark(unit);
+    cargo = this.cargo(unit);
+  }
   unit.moves = Math.max(0, unit.moves - cost);
   unit.pos = to;
   unit.orders = 'None';
   unit.work = 0;
+  unit.ship = ship ? ship.id : null;
+  /* On board, units wait for the ship to reach land */
+  if (ship) unit.orders = 'Sentry';
   this.reveal(p, to, VISIBILITY);
+  if (cargo.length > 0) this.sail(unit, cargo);
   return null;
+};
+
+/* The cargo follows its ship; it wakes when the ship enters a city, or
+ * stops next to land */
+Game.prototype.sail = function (ship, cargo) {
+  var map = this.map, game = this;
+  var inCity = !!this.cityAt(ship.pos);
+  var coast = inCity || (ship.moves === 0 &&
+    map.neighborhood(ship.pos).some(function (j) {
+      return j !== ship.pos && map.at(j).type !== 'Ocean' &&
+             !game.units.some(function (e) {
+               return e.owner !== ship.owner && e.pos === j;
+             });
+    }));
+  cargo.forEach(function (u) {
+    u.pos = ship.pos;
+    if (coast && u.orders === 'Sentry') u.orders = 'None';
+    if (inCity) u.ship = null;
+  });
 };
 
 Game.prototype.attackStrength = function (u) {
@@ -636,10 +771,11 @@ Game.prototype.defenseStrength = function (d, a, pos) {
 
 /* The unit that would defend a tile against an attacker */
 Game.prototype.bestDefender = function (attacker, pos) {
-  var best = null, bs = -1;
+  var best = null, bs = -1, sea = this.atSea(pos);
   this.units.forEach(function (u) {
     if (u.owner === attacker.owner || u.pos !== pos) return;
-    var s = this.defenseStrength(u, attacker, pos);
+    /* At sea the ships defend, not what they carry */
+    var s = sea && !UNIT[u.type].sea ? 0 : this.defenseStrength(u, attacker, pos);
     if (s > bs) { bs = s; best = u; }
   }, this);
   return best;
@@ -754,6 +890,7 @@ Game.prototype.buildCity = function (p, id, requested) {
   if (!unit) return 'no such unit';
   if (!UNIT[unit.type].settler) return 'unit cannot build cities';
   if (unit.moves === 0) return 'no moves left';
+  if (this.atSea(unit.pos)) return 'cities cannot be built at sea';
   var pos = unit.pos, map = this.map;
   if (this.cities.some(function (c) { return map.distance(c.pos, pos) <= 1; }))
     return 'too close to another city';
@@ -804,8 +941,12 @@ Game.prototype.giveOrders = function (p, id, orders) {
   if (!unit) return 'no such unit';
   var info = UNIT[unit.type], tr = this.map.at(unit.pos), t = tr.type;
   var inCity = !!this.cityAt(unit.pos);
+  if (this.aboard(unit) && orders !== 'None' && orders !== 'Sentry')
+    return 'not on board a ship';
   if (orders === 'Fortified') {
     if (info.settler || info.sea) return 'this unit cannot fortify';
+  } else if (orders === 'Sentry') {
+    /* Units sentried in a city board the next ship that sails */
   } else if (orders !== 'None') {
     if (!info.settler) return 'only Settlers can improve terrain';
     switch (orders) {
@@ -834,7 +975,7 @@ Game.prototype.giveOrders = function (p, id, orders) {
   }
   unit.orders = orders;
   unit.work = 0;
-  if (orders !== 'None') unit.moves = 0;
+  if (orders !== 'None' && orders !== 'Sentry') unit.moves = 0;
   return null;
 };
 

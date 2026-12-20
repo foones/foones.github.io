@@ -26,6 +26,7 @@ var UI = {
   ais: [],
   situation: 'Uninitialized',
   cx: 0, cy: 0,                 /* Cursor on the map */
+  vx: 0, vy: 0,                 /* Center of the map view */
   selected: null,               /* Selected unit id */
   blinking: false,
   attacking: null,              /* Frame of the attack animation */
@@ -125,14 +126,14 @@ UI.draw = function () {
 /* Map coordinates of a screen cell, or null beyond the poles */
 UI.screenToMap = function (i, j) {
   var map = this.game.map;
-  var x = this.cx - MAP_WIDTH_TILES / 2 + i, y = this.cy - MAP_HEIGHT_TILES / 2 + j;
+  var x = this.vx - MAP_WIDTH_TILES / 2 + i, y = this.vy - MAP_HEIGHT_TILES / 2 + j;
   if (y < 0 || y >= map.height) return null;
   return map.idx(((x % map.width) + map.width) % map.width, y);
 };
 
 UI.mapToScreen = function (pos) {
   var map = this.game.map;
-  var x0 = this.cx - MAP_WIDTH_TILES / 2, y0 = this.cy - MAP_HEIGHT_TILES / 2;
+  var x0 = this.vx - MAP_WIDTH_TILES / 2, y0 = this.vy - MAP_HEIGHT_TILES / 2;
   var i = (((map.xOf(pos) - x0) % map.width) + map.width) % map.width;
   var j = map.yOf(pos) - y0;
   if (i >= MAP_WIDTH_TILES || j < 0 || j >= MAP_HEIGHT_TILES) return null;
@@ -157,9 +158,13 @@ UI.drawMapView = function () {
     var s = self.mapToScreen(c.pos);
     if (s) self.putCityName(s[0], s[1], c);
   });
-  this.visibleUnits().forEach(function (u) {
-    if (u.id !== self.selected) self.drawUnit(u);
-  });
+  /* Ships hide what they carry */
+  var game = this.game, shown = this.visibleUnits();
+  shown.filter(function (u) { return game.aboard(u); })
+       .concat(shown.filter(function (u) { return !game.aboard(u); }))
+       .forEach(function (u) {
+         if (u.id !== self.selected) self.drawUnit(u);
+       });
   cities.forEach(function (c) {
     var s = self.mapToScreen(c.pos);
     if (s) self.putCity(s[0], s[1], c);
@@ -179,19 +184,20 @@ UI.drawLittleMap = function () {
   var map = this.game.map;
   var x0 = MAP_WIDTH_TILES * CHAR_WIDTH + 5, y0 = 1;
   Screen.rect(x0 - 1, y0 - 1, map.width + 2, map.height + 2, COL_GRAY);
-  for (var x = 0; x < map.width; x++)
-    for (var y = 0; y < map.height; y++) {
+  var colors = [];
+  for (var y = 0; y < map.height; y++)
+    for (var x = 0; x < map.width; x++) {
       var pos = map.idx(x, y);
-      var col = !this.known(pos) ? COL_BLACK :
-                map.tiles[pos].type === 'Ocean' ? COL_BLUE : COL_GREEN;
-      Screen.pixel(x0 + x, y0 + y, col);
+      colors.push(!this.known(pos) ? COL_BLACK :
+                  map.tiles[pos].type === 'Ocean' ? COL_BLUE : COL_GREEN);
     }
+  Screen.bitmap(x0, y0, map.width, map.height, colors);
   /* Viewport */
   var w = map.width, vdx = MAP_WIDTH_TILES, vdy = MAP_HEIGHT_TILES;
-  var vx0 = ((this.cx + w - vdx / 2) % w + w) % w;
+  var vx0 = ((this.vx + w - vdx / 2) % w + w) % w;
   var vx1 = (vx0 + vdx) % w;
-  var vy0 = Math.max(0, this.cy - vdy / 2);
-  var vy1 = Math.min(map.height, this.cy - vdy / 2 + vdy);
+  var vy0 = Math.max(0, this.vy - vdy / 2);
+  var vy1 = Math.min(map.height, this.vy - vdy / 2 + vdy);
   var vxx0 = x0 + vx0, vxx1 = x0 + vx1, vyy0 = y0 + vy0, vyy1 = y0 + vy1;
   Screen.rectCoords(vxx0, vyy0, vxx0, vyy1, COL_WHITE);
   Screen.rectCoords(vxx1, vyy0, vxx1, vyy1, COL_WHITE);
@@ -419,8 +425,16 @@ UI.describeCommands = function () {
       return '`hjklyubn`/arrows scroll `Tab` unit `v` city `e`mpire ' +
              '`t` research `o` log `?` help `Enter` end turn `Q`uit';
     case 'CurrentUnitActions':
-      return '`hjklyubn`/arrows move `c`ity `f`ortify `r`oad `i`rrigate ' +
-             '`m`ine `Space` done `w`ait `D`isband `Esc` map `?` help';
+      var u = this.selectedUnit(), info = u && UNIT[u.type];
+      if (info && info.sea)
+        return '`hjklyubn`/arrows move ' +
+               (info.capacity > 0 ? '`x` unload `s`entry ' : '`s`entry ') +
+               '`Space` done `w`ait `Tab` next unit `D`isband `Esc` map `?` help';
+      if (info && info.settler)
+        return '`hjklyubn`/arrows move `c`ity `r`oad `i`rrigate `m`ine ' +
+               '`s`entry `Space` done `w`ait `D`isband `Esc` map `?` help';
+      return '`hjklyubn`/arrows move `f`ortify `s`entry (boards ships in ' +
+             'port) `Space` done `w`ait `D`isband `Esc` map `?` help';
   }
   return '';
 };
@@ -430,6 +444,8 @@ UI.describeUnit = function (u) {
   var s = (u.veteran ? 'Vet. ' : '') + info.name + ' ' + info.attack + '/' +
           info.defense + '/' + info.moves + ' m' + describeMoves(u);
   if (u.hp < MAX_HP) s += ' hp' + u.hp;
+  if (info.capacity > 0 && u.owner === this.me)
+    s += ' cargo ' + this.game.cargo(u).length + '/' + info.capacity;
   if (u.owner !== this.me) s += ' (' + this.game.tribeName(u.owner) + ')';
   else if (u.orders !== 'None') s += ' [' + ORDERS_TEXT[u.orders] + ']';
   return s;
@@ -494,9 +510,30 @@ UI.installGame = function (game) {
   else if (game.ownCities(this.me)[0]) this.centerOn(game.ownCities(this.me)[0].pos);
 };
 
+/* The cursor (cx, cy) is the tile described on the right; the view is
+ * centered on (vx, vy). Centering moves both. */
 UI.centerOn = function (pos) {
-  this.cx = this.game.map.xOf(pos);
-  this.cy = this.game.map.yOf(pos);
+  this.cx = this.vx = this.game.map.xOf(pos);
+  this.cy = this.vy = this.game.map.yOf(pos);
+};
+
+/* Columns and rows kept between a focused unit and the edges of the view;
+ * the three rows of messages and status at the bottom cover the map */
+var VIEW_MARGIN_X = 10, VIEW_MARGIN_TOP = 3, VIEW_MARGIN_BOTTOM = 6;
+
+/* Moves the cursor to a position, and the view only if the position is
+ * outside it or too close to its edges: going from unit to unit does not
+ * shake the map */
+UI.focusOn = function (pos) {
+  var s = this.mapToScreen(pos);
+  if (s && s[0] >= VIEW_MARGIN_X && s[0] < MAP_WIDTH_TILES - VIEW_MARGIN_X &&
+      s[1] >= VIEW_MARGIN_TOP &&
+      s[1] < MAP_HEIGHT_TILES - VIEW_MARGIN_BOTTOM) {
+    this.cx = this.game.map.xOf(pos);
+    this.cy = this.game.map.yOf(pos);
+    return;
+  }
+  this.centerOn(pos);
 };
 
 UI.onGameEvent = function (e) {
@@ -590,8 +627,8 @@ UI.playAnimations = function (then) {
     return;
   }
   var pos = this.animations.shift();
-  var saved = [this.cx, this.cy];
-  this.centerOrKeep(pos);
+  var saved = [this.cx, this.cy, this.vx, this.vy];
+  this.focusOn(pos);
   var frame = 0;
   this.blinking = false;
   var step = function () {
@@ -604,14 +641,13 @@ UI.playAnimations = function (then) {
     self.attacking = null;
     self.cx = saved[0];
     self.cy = saved[1];
+    self.vx = saved[2];
+    self.vy = saved[3];
     self.playAnimations(then);
   };
   this.lockedUntil = Infinity;
   step();
 };
-
-/* Moves the cursor to a position; the view follows it */
-UI.centerOrKeep = function (pos) { this.centerOn(pos); };
 
 UI.lock = function (ms, then) {
   var self = this;
@@ -636,7 +672,7 @@ UI.selectNextNeedingOrders = function (skip) {
   });
   if (best) {
     this.selected = best.id;
-    this.centerOn(best.pos);
+    this.focusOn(best.pos);
   } else if (!skip) {
     this.selected = null;
   }
@@ -651,7 +687,7 @@ UI.selectClosestUnit = function () {
   if (this.myTurn && best && this.situation === 'ViewingMap')
     this.situation = 'CurrentUnitActions';
   this.selected = best ? best.id : null;
-  if (best) this.centerOn(best.pos);
+  if (best) this.focusOn(best.pos);
   this.draw();
 };
 
@@ -668,14 +704,19 @@ UI.selectNextUnitWithDelta = function (delta) {
   var next = ((index + delta) % n + n) % n;
   while (units[next].owner !== me) next = ((next + delta) % n + n) % n;
   this.selected = units[next].id;
-  this.centerOn(units[next].pos);
+  this.focusOn(units[next].pos);
 };
 
 UI.moveView = function (dx, dy) {
   var map = this.game.map;
+  /* The map scrolls under the cursor, which stays where it is on screen */
   this.cx = ((this.cx + dx) % map.width + map.width) % map.width;
+  this.vx = ((this.vx + dx) % map.width + map.width) % map.width;
   var ny = this.cy + dy;
-  if (ny >= 0 && ny < map.height) this.cy = ny;
+  if (ny >= 0 && ny < map.height) {
+    this.cy = ny;
+    this.vy += dy;
+  }
   this.draw();
 };
 
@@ -708,7 +749,7 @@ UI.afterUnitAction = function (id) {
     return;
   }
   if (id === this.selected && this.myTurn) {
-    this.centerOn(u.pos);
+    this.focusOn(u.pos);
     if (!needsOrders(u)) {
       var then = function () {
         self.checkEndOfTurn();
@@ -736,6 +777,23 @@ UI.moveUnit = function (dx, dy) {
 UI.giveOrders = function (orders) {
   var game = this.game, me = this.me;
   this.unitCommand(function (id) { return game.giveOrders(me, id, orders); });
+};
+
+/* Wakes the units on board the selected ship and selects one of them */
+UI.unloadShip = function () {
+  var ship = this.selectedUnit(), game = this.game;
+  if (!ship || !this.myTurn) return;
+  var result = game.wakeCargo(this.me, ship.id);
+  if (result !== null) {
+    this.addMessage('Cannot: ' + result + '.');
+  } else {
+    var next = game.cargo(ship).filter(needsOrders)[0];
+    if (next) {
+      this.selected = next.id;
+      this.focusOn(next.pos);
+    }
+  }
+  this.draw();
 };
 
 /* Asks for the name first, if the unit can found a city */
@@ -802,6 +860,14 @@ UI.onKey = function (e) {
        'Backspace', 'PageUp', 'PageDown', 'Home', 'End', '/', "'"]
       .indexOf(e.key) >= 0)
     e.preventDefault();
+  /* The display option works everywhere */
+  if (p.key === 'F2') {
+    e.preventDefault();
+    var st = DISPLAY_STYLES;
+    Screen.setStyle(st[(st.indexOf(Screen.style) + 1) % st.length]);
+    this.fit();
+    return;
+  }
   if (Date.now() < this.lockedUntil) return;
   var inGame = ['Uninitialized', 'Setup', 'Resume', 'Waiting', 'Prompt',
                 'Help', 'GameOver'].indexOf(this.situation) < 0;
@@ -863,6 +929,8 @@ UI.handleUnitKey = function (p) {
     case 'r': if (!p.shift) this.buildRoad(); break;
     case 'i': if (!p.shift) this.giveOrders('BuildIrrigation'); break;
     case 'm': if (!p.shift) this.giveOrders('BuildMine'); break;
+    case 's': if (!p.shift) this.giveOrders('Sentry'); break;
+    case 'x': if (!p.shift) this.unloadShip(); break;
     case ' ':
       this.unitCommand(function (id) { return game.skipUnit(me, id); });
       break;
@@ -976,10 +1044,52 @@ UI.restore = function (data) {
 
 /*** Start ***/
 
+/* Sizes the screen: at first as big as fits in the window, and the browser
+ * zoom makes it bigger or smaller from there (with scroll bars when it no
+ * longer fits). The canvas is drawn at the display's own resolution: in the
+ * sharp style each pixel of the font is a whole number of screen pixels, so
+ * the size goes in steps; in the fill style it is drawn one step bigger and
+ * the browser scales it down smoothly to the exact size. */
+UI.fit = function () {
+  var dpr = window.devicePixelRatio || 1;
+  if (!this.baseRatio) this.baseRatio = dpr;
+  var zoomed = Math.abs(dpr - this.baseRatio) > 1e-3;
+  /* The window in screen pixels does not change with the zoom */
+  var fill = Math.min(window.innerWidth * dpr / SCREEN_WIDTH,
+                      window.innerHeight * dpr / SCREEN_HEIGHT);
+  var target = fill * dpr / this.baseRatio, size, css;
+  if (Screen.style === 'fill') {
+    size = Screen.resize(Math.max(1, Math.ceil(target - 1e-6)));
+    css = [SCREEN_WIDTH * target / dpr, size[1] * target / (Screen.cw /
+           CHAR_WIDTH) / dpr];
+  } else {
+    /* Not bigger than the window, unless zoomed in */
+    size = Screen.resize(Math.max(1, zoomed ? Math.round(target)
+                                            : Math.floor(target + 1e-6)));
+    css = [size[0] / dpr, size[1] / dpr];
+  }
+  Screen.canvas.style.width = css[0] + 'px';
+  Screen.canvas.style.height = css[1] + 'px';
+  this.draw();
+};
+
 UI.init = function (canvas) {
   var self = this;
   Screen.init(canvas);
   window.addEventListener('keydown', function (e) { self.onKey(e); });
+  window.addEventListener('resize', function () { self.fit(); });
+  /* Moving the window to another monitor changes the pixel ratio */
+  (function watchRatio() {
+    if (!window.matchMedia) return;
+    var mq = window.matchMedia('(resolution: ' +
+                               (window.devicePixelRatio || 1) + 'dppx)');
+    var once = function () {
+      if (mq.removeEventListener) mq.removeEventListener('change', once);
+      self.fit();
+      watchRatio();
+    };
+    if (mq.addEventListener) mq.addEventListener('change', once);
+  })();
   setInterval(function () {
     if (Date.now() < self.lockedUntil) return;
     self.blinking = !self.blinking;
@@ -988,4 +1098,5 @@ UI.init = function (canvas) {
   var saved = this.loadSave();
   if (saved) this.openResume(saved);
   else this.openSetup();
+  this.fit();
 };
