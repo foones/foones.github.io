@@ -94,9 +94,11 @@ for (var k = 0; k < 10; k++) { key('ArrowRight'); }
 type('1234567890'); key('Escape');
 
 /* Play many turns: other units skip, fortify the militia */
-var turn0 = UI.game.turn;
+var turn0 = UI.game.turn, alerts = 0;
 for (var t = 0; t < 120 && !UI.gameOver; t++) {
-  for (var guard = 0; guard < 50 && UI.myTurn && !UI.endOfTurn; guard++) {
+  for (var guard = 0; guard < 80 && UI.myTurn && !UI.endOfTurn; guard++) {
+    if (UI.situation === 'Alert') { alerts++; key('Enter'); continue; }
+    if (UI.situation === 'CityView') { key('Escape'); continue; }
     if (UI.situation === 'Menu') { key('Enter'); continue; }
     var s = UI.selectedUnit();
     if (!s) { key('Escape'); key('Tab'); continue; }
@@ -129,7 +131,9 @@ expect(UI.game.ownCities(0).length === cities && UI.myTurn,
        'resumed game, our turn: ' + UI.game.ownCities(0).length + ' ' + cities +
        ' ' + UI.myTurn + ' ' + UI.situation);
 for (var g2 = 0; g2 < 30 && !UI.endOfTurn; g2++) {
-  if (UI.situation === 'Menu') key('Enter'); else key(' ');
+  if (UI.situation === 'Menu') key('Enter');
+  else if (UI.situation === 'CityView') key('Escape');
+  else key(' ');
 }
 key('Enter');
 expect(UI.game.turn === saved.turn + 1 || UI.gameOver,
@@ -146,7 +150,8 @@ UI.focusOn(far);
 expect(UI.vx === map.xOf(far) && UI.cursorPos() === far,
        'a unit near the edge recenters the view');
 var vx = UI.vx;
-key('Escape'); key('l');
+while (UI.situation !== 'ViewingMap') key('Escape');
+key('l');
 expect(UI.vx === (vx + 1) % map.width, 'map mode scrolls the view with the cursor');
 
 if (UI.situation === 'Menu') key('Escape');

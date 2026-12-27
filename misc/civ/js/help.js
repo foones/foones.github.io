@@ -1,7 +1,8 @@
 /* The civilopedia: rules, keys and tables, opened with `?` or F1. */
 
 var HELP_PAGES = ['Basics', 'Keys', 'Units', 'Combat', 'Terrain', 'Cities',
-                  'Improvements', 'Wonders', 'Technology', 'Space'];
+                  'Improvements', 'Wonders', 'Technology', 'Space',
+                  'Government'];
 
 UI.openHelp = function () {
   if (this.situation === 'Help') return;
@@ -20,6 +21,7 @@ UI.handleHelpKey = function (p) {
     case 'ArrowLeft': case 'h': case 'Backspace': case 'PageUp':
       this.helpPage = (this.helpPage + n - 1) % n;
       break;
+    case '-': this.helpPage = 10; break;
     default:
       if (p.code === 'Numpad6') this.helpPage = (this.helpPage + 1) % n;
       else if (p.code === 'Numpad4') this.helpPage = (this.helpPage + n - 1) % n;
@@ -35,7 +37,7 @@ UI.drawHelp = function () {
   this.putTitle(0, 'CIVILOPEDIA  -  ' + HELP_PAGES[this.helpPage].toUpperCase());
   var x = 1, self = this;
   HELP_PAGES.forEach(function (name, k) {
-    var label = ((k + 1) % 10) + ' ' + name;
+    var label = (k < 10 ? (k + 1) % 10 : '-') + ' ' + name;
     if (k === self.helpPage) Screen.putText(x, 1, label, COL_BLACK, COL_HEADING);
     else Screen.putText(x, 1, label, COL_DIM, null);
     x += label.length + 2;
@@ -46,7 +48,7 @@ UI.drawHelp = function () {
     Screen.putHighlighted(1, y, truncate(l[0], SCREEN_WIDTH_TILES + 20), l[1],
                           COL_DIM, COL_LIGHTGREEN, null);
   });
-  this.putCommands('`Left`/`Right` previous/next page  `1`-`9`,`0` go to ' +
+  this.putCommands('`Left`/`Right` previous/next page  `1`-`9`,`0`,`-` go to ' +
                    'page  `Esc` back to the game');
 };
 
@@ -90,8 +92,10 @@ UI.helpPageLines = function (page) {
       head('Getting started');
       para('Found your first city right away with your Settlers (`c`), keep ' +
            'the Militia inside to defend it, and send the second Settlers a ' +
-           'few tiles away for a second city. Choose research with `t`, and ' +
-           'look at a city with `v`. Spread out: more cities mean more ' +
+           'few tiles away for a second city. When a city finishes an ' +
+           'improvement or a wonder, a box tells you and takes you there to ' +
+           'choose what it builds next. Choose research with `t`, and ' +
+           'look at the closest city with `v`. Spread out: more cities mean more ' +
            'production, trade and science.');
       blank();
       head('Saving');
@@ -112,7 +116,8 @@ UI.helpPageLines = function (page) {
            '`x` wake the units on board a ship   `r` build road (or railroad, ' +
            'once there is a road)   `i` irrigate   `m` mine   `Space` done ' +
            'for this turn   `w` wait (come back to it later)   `D` (shift-d) ' +
-           'disband   `Tab` next unit   `Esc` map mode');
+           'disband   `H` (shift-h) a Caravan helps build a wonder   `Tab` ' +
+           'next unit   `Esc` map mode');
       blank();
       head('Map mode');
       para('Moving keys scroll the cursor; with shift they scroll faster.  ' +
@@ -120,8 +125,10 @@ UI.helpPageLines = function (page) {
            'turn.  `Q` (shift-q) leaves the game.');
       blank();
       head('Anywhere');
-      para('`v` city view (the city under the cursor, or your first)   `e` ' +
-           'empire overview: rates, cities, spaceship   `t` choose research   ' +
+      para('`v` view your city closest to the cursor   `z` the bare terrain, ' +
+           'without cities, units or roads (`z` or `Esc` to go back)   `e` ' +
+           'empire overview: rates, cities, spaceship   `g` change the ' +
+           'government   `t` choose research   ' +
            '`o` message log   `?` or `F1` this civilopedia.  The screen fills ' +
            'the window; the browser zoom (Ctrl +/-) makes it bigger or ' +
            'smaller.  `F2` switches to sizes in steps that keep every pixel ' +
@@ -131,12 +138,13 @@ UI.helpPageLines = function (page) {
       para('Moving keys move the tile cursor.  `Space` or `Enter` works or ' +
            'frees the tile (on the city center: let the governor choose the ' +
            'tiles again).  `p` change production   `g` buy it with gold   ' +
+           '`x` sell an improvement (one per turn)   ' +
            '`s` turn an idle citizen into a specialist (entertainer, tax ' +
            'collector, scientist)   `Tab` next city   `Esc` back');
       blank();
       head('Empire overview');
       para('`x` more taxes   `l` more luxuries   `s` more science   `t` ' +
-           'research   `v` cities   `a` launch the spaceship');
+           'research   `g` government   `v` cities   `a` launch the spaceship');
       break;
 
     case 'Units':
@@ -148,30 +156,27 @@ UI.helpPageLines = function (page) {
            'Green: units you can build now.');
       blank();
       var row = function (u) {
-        var notes = [];
-        if (u.settler) notes.push('settles, works land');
-        if (u.mounted) notes.push('mounted');
-        if (u.antiMounted) notes.push('x2 vs mounted');
         var name = u.glyph + ' ' + padRight(u.name, 14);
         var current = hasTech(civ, u.tech) &&
-                      (!u.obsoleteBy || !hasTech(civ, UNIT[u.obsoleteBy].tech));
+                      !(u.obsolete && hasTech(civ, u.obsolete)) &&
+                      (!u.nuclear || wonderBuilt(game, 'ManhattanProject'));
         if (current) name = '`' + name + '`';
         return name + padLeft(u.attack, 3) + padLeft(u.defense, 3) +
                padLeft(u.moves, 3) + padLeft(u.cost, 5) +
-               (u.sea ? padLeft(u.capacity || '-', 4) : '') + '  ' +
-               padRight(techName(u.tech), 19) +
-               (u.sea ? '' : padRight(notes.join(', '), 20));
+               (isLand(u) ? '' : padLeft(u.capacity || '-', 4)) + '  ' +
+               padRight(techName(u.tech), 17) +
+               (isLand(u) ? padRight(u.notes, 24) : '');
       };
-      var land = UNIT_TYPES.filter(function (u) { return !u.sea; });
-      var sea = UNIT_TYPES.filter(function (u) { return u.sea; });
+      var land = UNIT_TYPES.filter(function (u) { return isLand(u); });
+      var sea = UNIT_TYPES.filter(function (u) { return !isLand(u); });
       v.push([padRight('  Land unit', 16) + padLeft('A', 3) + padLeft('D', 3) +
               padLeft('M', 3) + padLeft('Cost', 5) + '  ' +
-              padRight('Requires', 19) + padRight('Notes', 20) + '  ' +
-              padRight('  Ship', 16) + padLeft('A', 3) + padLeft('D', 3) +
+              padRight('Requires', 17) + padRight('Notes', 24) + '  ' +
+              padRight('  Ship, aircraft', 16) + padLeft('A', 3) + padLeft('D', 3) +
               padLeft('M', 3) + padLeft('Cost', 5) + padLeft('Cap', 4) +
               '  Requires', COL_HEADING]);
       for (var k = 0; k < Math.max(land.length, sea.length); k++) {
-        var left = land[k] ? row(land[k]) : repeat(' ', 70);
+        var left = land[k] ? row(land[k]) : repeat(' ', 72);
         var right = sea[k] ? row(sea[k]) : '';
         v.push([left + '  ' + right, COL_WHITE]);
       }
@@ -179,7 +184,10 @@ UI.helpPageLines = function (page) {
            'your ship at sea, or when sentried (`s`) in a city the ship sails ' +
            'from; they wake in a city or when it stops by land (`x` wakes ' +
            'them). They cannot attack from it, do not defend it and drown if ' +
-           'it sinks. Upkeep: 1 shield a unit beyond the free ones; Settlers ' +
+           'it sinks. Carriers take aircraft instead. Fighters and Nuclear ' +
+           'units must end every turn in a city or on a Carrier, Bombers ' +
+           'every second turn. Caravans and Diplomats act by moving into a ' +
+           'foreign city. Upkeep: 1 shield a unit beyond the free ones; Settlers ' +
            'also eat 1 food.');
       break;
 
@@ -195,8 +203,8 @@ UI.helpPageLines = function (page) {
       head('Defense bonuses (multiplied)');
       para('Forest, jungle, swamp x1.5   hills x2   mountains x3   river ' +
            'x1.5   fortified or inside a city x1.5   veteran x1.5   City ' +
-           'Walls (or the Great Wall) x3 against land units   pikemen and ' +
-           'their successors x2 against mounted units.');
+           'Walls (or the Great Wall) x3 against land units, ' +
+           'except Artillery and Bombers.');
       blank();
       head('Losses');
       para('When the defender of a tile outside a city loses, every unit on ' +
@@ -239,7 +247,7 @@ UI.helpPageLines = function (page) {
            'cost 1/3 of a move and add trade on open land. With the Railroad ' +
            'technology, a road can be upgraded to a railroad: moving along ' +
            'it is free, and it adds 1 shield to tiles that already produce ' +
-           'shields. Settlers and Engineers build all of these; cities count ' +
+           'shields. Roads over rivers need Bridge Building. Settlers build all of these; cities count ' +
            'as having roads and railroads.');
       break;
 
@@ -253,8 +261,7 @@ UI.helpPageLines = function (page) {
            'your choices. Each citizen eats 2 food (Settlers being supported ' +
            'eat 1 more); the rest fills the food box, and the city grows ' +
            'when it is full. A Granary keeps half of the food when growing. ' +
-           'Size is limited to 8 without an Aqueduct and 16 without a Sewer ' +
-           'System.');
+           'Size is limited to 10 without an Aqueduct.');
       blank();
       head('Production');
       para('Shields go to the current production. Each city supports ' +
@@ -282,7 +289,8 @@ UI.helpPageLines = function (page) {
       blank();
       head('Upkeep');
       para('Buildings cost gold every turn. If the treasury runs out, a ' +
-           'building is sold.');
+           'building is sold. You can also sell one yourself in the city view ' +
+           '(`x`), one per city and turn, for 1 gold per shield it cost.');
       break;
 
     case 'Improvements':
@@ -291,7 +299,7 @@ UI.helpPageLines = function (page) {
               COL_HEADING]);
       IMPROVEMENTS.forEach(function (i) {
         var needs = i.requires ? IMP[i.requires].name : '';
-        if (i.coastal) needs = needs ? needs + ', coast' : 'coast';
+        if (i.water) needs = needs ? needs + ', water' : 'water';
         v.push([padRight(i.name, 20) + padLeft(i.cost, 5) +
                 padLeft(i.maintenance, 5) + '  ' + padRight(techName(i.tech), 20) +
                 padRight(needs || '-', 14) + i.effect,
@@ -303,8 +311,9 @@ UI.helpPageLines = function (page) {
       break;
 
     case 'Wonders':
-      v.push([padRight('Wonder', 22) + padLeft('Cost', 5) + '  ' +
-              padRight('Requires', 20) + padRight('Effect', 50) + 'Built',
+      v.push([padRight('Wonder', 24) + padLeft('Cost', 5) + '  ' +
+              padRight('Requires', 20) + padRight('Effect', 47) + padRight('Until', 18) +
+              'Built',
               COL_HEADING]);
       WONDERS.forEach(function (w) {
         var built = game.worldWonders.filter(function (x) {
@@ -312,12 +321,14 @@ UI.helpPageLines = function (page) {
         })[0];
         var by = built ? game.tribeName(built.owner) : '';
         var color = by ? COL_DIM : hasTech(civ, w.tech) ? COL_WHITE : COL_GRAY;
-        v.push([padRight(w.name, 22) + padLeft(w.cost, 5) + '  ' +
-                padRight(techName(w.tech), 20) + padRight(w.effect, 50) + by,
+        v.push([padRight(w.name, 24) + padLeft(w.cost, 5) + '  ' +
+                padRight(techName(w.tech), 20) + padRight(w.effect, 47) +
+                padRight(w.obsolete ? techName(w.obsolete) : '-', 18) + by,
                 color]);
       });
       blank();
-      para('Each wonder exists only once in the world: the first ' +
+      para('`Until`: learning that technology ends the effect for the ' +
+           'owner. Each wonder exists only once in the world: the first ' +
            'civilization to finish it gets it. Shields put into a wonder ' +
            'somebody else finished can go to another wonder without loss.');
       break;
@@ -344,6 +355,30 @@ UI.helpPageLines = function (page) {
         }
         v.push([line, COL_WHITE]);
       }
+      break;
+
+    case 'Government':
+      para('A revolution (`g`, on the map or in the empire overview) changes ' +
+           'the government at once: there is no anarchy in between. Each one ' +
+           'can only be chosen after discovering its technology.');
+      blank();
+      v.push([padRight('Government', 14) + padRight('Requires', 14) +
+              padLeft('Max rate', 9) + padLeft('Martial law', 13) +
+              padLeft('War upsets', 12) + '   Effect', COL_HEADING]);
+      GOVERNMENTS.forEach(function (g) {
+        v.push([padRight(g.name, 14) + padRight(techName(g.tech), 14) +
+                padLeft(g.maxRate * 10 + '%', 9) +
+                padLeft(g.martialLaw ? 'up to ' + g.martialLaw : '-', 13) +
+                padLeft(g.weariness || '-', 12) + '   ' + g.effect,
+                g.id === civ.government ? COL_CYAN :
+                canGovern(civ, g.id) ? COL_WHITE : COL_DIM]);
+      });
+      blank();
+      para('Max rate: the most that taxes, luxuries or science can take. ' +
+           'Martial law: each land military unit inside a city keeps one more ' +
+           'citizen content. War upsets: citizens made unhappy by each ' +
+           'military unit that their city supports and is not in a city of ' +
+           'yours (one less with Women\'s Suffrage).');
       break;
 
     case 'Space':

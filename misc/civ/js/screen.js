@@ -32,6 +32,7 @@ var COL_RAIL = [210, 210, 210];
 var COL_TITLE_BG = [0, 0, 128];
 var COL_HEADING = [255, 255, 0];
 var COL_DIM = [140, 140, 140];
+var COL_DISABLED = [85, 85, 85];
 var COL_FOOD = [0, 220, 0];
 var COL_SHIELDS = [220, 160, 40];
 var COL_TRADE = [0, 200, 255];

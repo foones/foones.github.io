@@ -11,28 +11,33 @@
  *     terrain around its cities,
  *   - keeps every city garrisoned,
  *   - sends the rest of its military to explore and to attack enemy
- *     units and cities when the odds are good.
+ *     units and cities when the odds are good,
+ *   - sends Caravans to its wonders or to trade, and Diplomats to steal
+ *     technologies,
+ *   - flies Fighters and Bombers out of its cities and Carriers, and brings
+ *     them back in time; launches Nuclear units; hunts ships at sea.
  */
 
 var AI_RESEARCH = [
   'BronzeWorking', 'Alphabet', 'CeremonialBurial', 'Masonry', 'Pottery',
-  'Writing', 'Currency', 'WarriorCode', 'HorsebackRiding', 'CodeOfLaws',
-  'Monarchy', 'IronWorking', 'Mathematics', 'Literacy', 'Mysticism',
-  'Philosophy', 'TheWheel', 'Trade', 'Construction', 'Feudalism',
-  'Monotheism', 'Astronomy', 'University', 'Banking', 'Seafaring',
-  'Invention', 'Gunpowder'
+  'Writing', 'Currency', 'CodeOfLaws', 'Monarchy', 'HorsebackRiding', 'IronWorking',
+  'Mathematics', 'Literacy', 'Mysticism', 'Philosophy', 'Trade',
+  'TheRepublic', 'TheWheel', 'Construction', 'Banking',
+  'Astronomy', 'University', 'Religion', 'Engineering', 'Invention',
+  'Gunpowder', 'Medicine', 'BridgeBuilding'
 ];
 
 var AI_WONDERS = [
-  'ApolloProgram', 'Pyramids', 'HangingGardens', 'GreatLibrary', 'Oracle',
-  'GreatWall', 'TerracottaArmy', 'GreatObservatory', 'HagiaSophia',
-  'RoyalAcademy', 'GrandExchange', 'NaturalHistoryMuseum', 'EiffelTower',
-  'HydroelectricDam', 'GlobeTheatre', 'Colossus', 'Lighthouse',
-  'GreatShipyard', 'GenomeProject'
+  'ApolloProgram', 'ManhattanProject', 'Pyramids', 'HangingGardens', 'GreatLibrary', 'Oracle',
+  'GreatWall', 'CopernicusObservatory', 'MichelangelosChapel',
+  'JSBachsCathedral', 'IsaacNewtonsCollege', 'DarwinsVoyage',
+  'WomensSuffrage', 'HooverDam', 'ShakespearesTheatre', 'Colossus',
+  'SETIProgram', 'CureForCancer', 'UnitedNations', 'Lighthouse',
+  'MagellansExpedition'
 ];
 
 var AI_IMPROVEMENT_ORDER = [
-  'Granary', 'Library', 'Marketplace', 'Courthouse', 'Harbour', 'Temple'
+  'Granary', 'Library', 'Marketplace', 'Courthouse', 'Temple'
 ];
 
 /* Spaceship the computer builds before launching */
@@ -42,9 +47,19 @@ var UNREACHABLE = 0x3fffffff;
 var SETTLER_RANGE_TURNS = 12;
 var MAX_STEPS = 12;
 /* Ships that carry settlers to other islands, best first */
-var AI_CARRIERS = ['Transport', 'Galleon', 'Caravel', 'Trireme'];
+var AI_CARRIERS = ['Transport', 'Frigate', 'Sail', 'Trireme'];
 var FERRY_WAIT_TURNS = 3;
 var AI_MAX_CITIES = 14;      /* in port for more settlers; at the coast */
+
+/* Tiles from its base at which each aircraft can strike and still come back */
+var AI_AIR_RANGE = {Fighter: 5, Bomber: 8};
+var AI_SPECIAL_UNITS = ['Caravan', 'Diplomat', 'Fighter', 'Bomber', 'Nuclear',
+                        'Carrier', 'Submarine', 'Battleship', 'Cruiser',
+                        'Ironclad'];
+var AI_NUKE_VALUE = 100;     /* Least damage worth a Nuclear unit */
+
+/* Ships that carry land units */
+function isFerry(info) { return info.capacity > 0 && !info.carriesAir; }
 
 /* Probability that the attacker wins a fight to the death, where each
  * round the defender loses one hit point with probability p */
@@ -66,6 +81,9 @@ function AIPlayer(game, id) {
   this.settlerTargets = {};      /* unit id -> position */
   this.ferryTargets = {};        /* ship id -> {site, landing} */
   this.ferryWait = {};           /* ship id -> turns spent waiting */
+  this.spied = {};               /* city id -> turn until which not to
+                                  * send another Diplomat */
+  this.shielded = {};            /* cities seen to stop a nuclear attack */
   this.badSites = {};            /* position -> turn until which to skip */
 }
 
@@ -126,7 +144,7 @@ function AIPlayer(game, id) {
 
   function isMilitary(u) {
     var i = UNIT[u.type];
-    return !i.settler && i.attack + i.defense > 0;
+    return i.sea || isLandMilitary(i);
   }
 
   /* Performs an action; true if it worked. The world may have changed. */
@@ -154,7 +172,7 @@ function AIPlayer(game, id) {
       if (c.owner === self.id) ownCity[c.pos] = 1; else blocked[c.pos] = 1;
     });
     var known = this.civ().known, tiles = map.tiles;
-    var sea = UNIT[unit.type].sea;
+    var sea = UNIT[unit.type].sea, air = UNIT[unit.type].air;
     var start = unit.pos;
     dist[start] = 0;
     var heap = new MinHeap();
@@ -170,7 +188,9 @@ function AIPlayer(game, id) {
           var j = map.wrap(i, dx, dy);
           if (j < 0 || !known[j]) continue;
           var to = tiles[j], cost;
-          if (sea) {
+          if (air) {
+            cost = MOVE_FRAC;
+          } else if (sea) {
             if (to.type !== 'Ocean' && !ownCity[j]) continue;
             cost = MOVE_FRAC;
           } else {
@@ -249,7 +269,8 @@ function AIPlayer(game, id) {
   A.worthAttacking = function (attacker, pos) {
     var info = UNIT[attacker.type];
     if (info.attack === 0) return false;
-    if (!info.sea && this.terrainType(pos) === 'Ocean') return false;
+    if (isLand(info) && this.terrainType(pos) === 'Ocean') return false;
+    if (info.seaOnly && !this.game.atSea(pos)) return false;
     var o = this.attackOdds(attacker, pos);
     var bonus = this.cityAt(pos) ? 30 : 0;
     return o.p >= 0.7 ||
@@ -281,10 +302,14 @@ function AIPlayer(game, id) {
       this.game.launchSpaceship(this.id);
     this.planColonies();
     this.manageResearch();
+    this.manageGovernment();
     this.manageRates();
     this.manageCities();
     this.moveSettlers();
     this.disbandBurdens(this.assignGarrisons());
+    this.moveAgents();
+    /* Bombs first: they open the way for the troops */
+    this.moveAircraft();
     this.moveMilitary(this.assignGarrisons());
     this.moveShips();
     /* Settlers that a ship brought to the coast go ashore */
@@ -337,17 +362,48 @@ function AIPlayer(game, id) {
     this.game.setResearch(this.id, choice);
   };
 
+  /* Now and then, tries every government on its cities as they are and keeps
+   * the best, if it is clearly better */
+  A.manageGovernment = function () {
+    var civ = this.civ(), game = this.game, self = this;
+    var current = civ.government, tax = civ.taxRate, lux = civ.luxRate;
+    if ((game.turn + this.id) % 5 !== 0 || this.ownCities().length === 0) return;
+    var score = function (id) {
+      civ.government = id;
+      clampRates(civ);
+      game.refresh(self.id);
+      var s = self.ownCities().reduce(function (s, c) {
+        var r = c.report;
+        return s + 2 * r.food + 3 * (r.shields + r.shieldBonus) + 2 * r.gold +
+               2 * r.science + r.luxury;
+      }, 0);
+      civ.taxRate = tax;
+      civ.luxRate = lux;
+      return s;
+    };
+    var best = current, bs = 1.05 * score(current);
+    GOVERNMENTS.forEach(function (g) {
+      if (g.id === current || !canGovern(civ, g.id)) return;
+      var s = score(g.id);
+      if (s > bs) { best = g.id; bs = s; }
+    });
+    civ.government = current;
+    game.refresh(this.id);
+    if (best !== current) game.setGovernment(this.id, best);
+  };
+
   A.manageRates = function () {
     var civ = this.civ(), tax = civ.taxRate, lux = civ.luxRate;
+    var max = maxRate(civ);
     var cities = this.ownCities();
     var unhappy = cities.reduce(function (s, c) {
       return s + c.report.idle;
     }, 0);
     var nlux = unhappy > 2 ? 2 : 0, ntax = tax;
-    if (civ.income < 0 || civ.gold < 20) ntax = Math.min(tax + 1, MAX_RATE);
+    if (civ.income < 0 || civ.gold < 20) ntax = Math.min(tax + 1, max);
     else if (civ.gold > 120 + 15 * cities.length && tax > 2) ntax = tax - 1;
     if (ntax + nlux > 10) nlux = 10 - ntax;
-    if (10 - ntax - nlux > MAX_RATE) ntax = 10 - nlux - MAX_RATE;
+    if (10 - ntax - nlux > max) ntax = 10 - nlux - max;
     if (ntax !== tax || nlux !== lux) this.game.setRates(this.id, ntax, nlux);
   };
 
@@ -369,7 +425,7 @@ function AIPlayer(game, id) {
   A.bestUnit = function (city, score) {
     var civ = this.civ(), game = this.game, best = null, bs = null;
     UNIT_TYPES.forEach(function (u) {
-      if (u.sea || u.settler || !canBuild(game, civ, city, P('unit', u.id)))
+      if (!isLandMilitary(u) || !canBuild(game, civ, city, P('unit', u.id)))
         return;
       var s = score(u);
       if (best === null || s > bs || (s === bs && u.cost < best.cost)) {
@@ -445,7 +501,7 @@ function AIPlayer(game, id) {
         this.carriers().length === 0 &&
         !this.ownCities().some(function (c) {
           return c !== city && c.production.kind === 'unit' &&
-                 UNIT[c.production.id].capacity > 0;
+                 isFerry(UNIT[c.production.id]);
         }))
       return carrier;
 
@@ -455,26 +511,37 @@ function AIPlayer(game, id) {
         (makingSettlers || empire.settlersInProduction < 2))
       return settlers;
 
+    /* A few modern or special units do not wait for every improvement */
+    if (city.size >= 5 && r.idle === 0 &&
+        garrison >= this.wantedDefenders(city) &&
+        this.countUnits(AI_SPECIAL_UNITS, city) < Math.ceil(empire.cities / 3)) {
+      var early = this.specialUnit(city, empire);
+      if (early) return early;
+    }
+
     /* 5. Make the city better */
+    var hasPlant = hasWonder(game, this.id, 'HooverDam') ||
+      ['PowerPlant', 'HydroPlant', 'NuclearPlant'].some(function (i) {
+        return cityHas(city, i);
+      });
     var needs = [
       [city.size >= 4 || r.idle > 0, 'Temple'],
       [r.trade >= 5, 'Library'],
       [r.trade >= 6, 'Marketplace'],
-      [city.size >= 7, 'Aqueduct'],
+      [city.size >= 9, 'Aqueduct'],
       [r.corruption >= 3, 'Courthouse'],
       [city.size >= 5, 'Granary'],
       [r.idle > 0, 'Colosseum'],
-      [city.coastal && city.size >= 4, 'Harbour'],
       [r.trade >= 12, 'University'],
       [r.trade >= 12, 'Bank'],
       [r.idle > 0, 'Cathedral'],
       [r.shields >= 8, 'Factory'],
-      [city.size >= 15, 'Sewer'],
-      [r.trade >= 15, 'ResearchLab'],
-      [r.shields >= 10, 'PowerPlant'],
-      [city.size >= 12, 'Supermarket'],
-      [r.trade >= 20, 'StockExchange'],
-      [r.shields >= 20, 'ManufacturingPlant'],
+      [r.shields >= 10 && !hasPlant, 'NuclearPlant'],
+      [r.shields >= 10 && !hasPlant, 'PowerPlant'],
+      [r.shields >= 10 && !hasPlant, 'HydroPlant'],
+      [r.idle > 0, 'MassTransit'],
+      [r.shields >= 15, 'RecyclingCenter'],
+      [r.shields >= 20, 'MfgPlant'],
       [city.size >= 6 || empire.atWar, 'CityWalls']
     ];
     for (k = 0; k < needs.length; k++)
@@ -486,7 +553,9 @@ function AIPlayer(game, id) {
     /* 7. Wonders in productive cities */
     var wonder = function () {
       for (var k = 0; k < AI_WONDERS.length; k++)
-        if (can(P('wonder', AI_WONDERS[k]))) return P('wonder', AI_WONDERS[k]);
+        if (can(P('wonder', AI_WONDERS[k])) &&
+            !wonderObsolete(civ, AI_WONDERS[k]))
+          return P('wonder', AI_WONDERS[k]);
       return null;
     };
     if (r.shieldSurplus >= 5 &&
@@ -495,7 +564,10 @@ function AIPlayer(game, id) {
       if (w) return w;
     }
 
-    /* 8. An army, as long as cities can support it */
+    /* 8. Caravans, Diplomats, aircraft and warships when there is a use for
+     * them, then an army, as long as cities can support it */
+    var special = this.specialUnit(city, empire);
+    if (special) return special;
     if (empire.atWar && r.shieldSurplus >= 2 &&
         empire.attackers < 2 + 2 * empire.cities)
       return this.bestAttacker(city);
@@ -518,7 +590,7 @@ function AIPlayer(game, id) {
     if (supported < FREE_UNITS_PER_CITY || empire.atWar)
       return this.bestDefender(city);
     for (k = 0; k < IMPROVEMENTS.length; k++)
-      if (can(imp(IMPROVEMENTS[k].id))) return imp(IMPROVEMENTS[k].id);
+      if (IMPROVEMENTS[k].id !== 'Palace' && can(imp(IMPROVEMENTS[k].id))) return imp(IMPROVEMENTS[k].id);
     return this.bestDefender(city);
   };
 
@@ -545,7 +617,8 @@ function AIPlayer(game, id) {
       var isUnit = city.production.kind === 'unit';
       var spare = civ.gold - 80 - 10 * empire.cities;
       if ((danger && isUnit && cost <= civ.gold) ||
-          (!isUnit && cost <= spare && city.size >= 4))
+          ((!isUnit || AI_SPECIAL_UNITS.indexOf(city.production.id) >= 0) &&
+           cost <= spare && city.size >= 4))
         game.buyProduction(this.id, city.id);
     }, this);
   };
@@ -610,7 +683,7 @@ function AIPlayer(game, id) {
      * or no ship to wait for */
     var g = this.game, noShip = this.carriers().length === 0 &&
       !this.ownCities().some(function (c) {
-        return c.production.kind === 'unit' && UNIT[c.production.id].capacity > 0;
+        return c.production.kind === 'unit' && isFerry(UNIT[c.production.id]);
       });
     ids.forEach(function (id) {
       var u = g.unitById(id);
@@ -666,7 +739,8 @@ function AIPlayer(game, id) {
       return {orders: 'BuildIrrigation', value: 6 + bonus};
     if (!tr.mine && !tr.irrigation && t === 'Hills')
       return {orders: 'BuildMine', value: 5 + bonus};
-    if (!tr.road && roadGivesTrade(t) && worked)
+    if (!tr.road && roadGivesTrade(t) && worked &&
+        (!tr.river || hasTech(self.civ(), 'BridgeBuilding')))
       return {orders: 'BuildRoad', value: 4 + bonus};
     if (tr.road && !tr.rail && worked && hasTech(self.civ(), 'Railroad'))
       return {orders: 'BuildRailroad', value: 3 + bonus};
@@ -869,16 +943,16 @@ function AIPlayer(game, id) {
     for (var id in this.ferryTargets)
       if (ids.indexOf(+id) < 0) delete this.ferryTargets[id];
     ids.forEach(function (id) {
-      if (UNIT[self.game.unitById(id).type].capacity > 0) {
-        self.moveFerry(id);
-        return;
-      }
+      var info = UNIT[self.game.unitById(id).type];
+      if (info.carriesAir) return self.moveCarrier(id);
+      if (isFerry(info)) return self.moveFerry(id);
       for (var k = 0; k < MAX_STEPS; k++) {
         var u = self.game.unitById(id);
         if (!u || u.moves === 0) break;
         if (self.attackAdjacent(u)) continue;
         var paths = self.paths(u);
-        var t = self.explorationTarget(paths);
+        var t = self.seaTarget(u, paths);
+        if (t === null) t = self.explorationTarget(paths);
         if (t === null) t = self.nearestOwnCity(paths);
         var moved = false;
         if (t !== null && t !== u.pos) {
@@ -891,6 +965,376 @@ function AIPlayer(game, id) {
         }
       }
     });
+  };
+
+  /*** Caravans, Diplomats, aircraft and warships: what to build ***/
+
+  A.foreignCities = function () {
+    var self = this;
+    return this.cities.filter(function (c) { return c.owner !== self.id; });
+  };
+
+  /* Units of a type we have, and are making in cities other than `city` */
+  A.countUnits = function (types, city) {
+    return this.ownUnits().filter(function (u) {
+      return types.indexOf(u.type) >= 0;
+    }).length + this.ownCities().filter(function (c) {
+      return c !== city && c.production.kind === 'unit' &&
+             types.indexOf(c.production.id) >= 0;
+    }).length;
+  };
+
+  /* Foreign cities reached by land from a city */
+  A.sameIsland = function (city) {
+    var land = this.land;
+    return this.foreignCities().filter(function (c) {
+      return land[city.pos] >= 0 && land[c.pos] === land[city.pos];
+    });
+  };
+
+  A.robbed = function (city) {
+    return this.spied[city.id] > this.game.turn || !!city.stolenBy && city.stolenBy.indexOf(this.id) >= 0;
+  };
+
+  /* Enemy cities no aircraft reaches from our cities */
+  A.distantCities = function () {
+    var map = this.game.map, own = this.ownCities();
+    return this.foreignCities().filter(function (c) {
+      return !own.some(function (o) {
+        return map.distance(o.pos, c.pos) <= AI_AIR_RANGE.Bomber;
+      });
+    });
+  };
+
+  A.specialUnit = function (city, empire) {
+    var self = this, game = this.game, map = game.map, civ = this.civ();
+    var surplus = city.report.shieldSurplus, n = empire.cities;
+    var unit = function (type) { return P('unit', type); };
+    var can = function (type) { return canBuild(game, civ, city, unit(type)); };
+    var count = function (types) { return self.countUnits(types, city); };
+    if (surplus < 2) return null;
+
+    /* Help for a wonder on the same island, or trade */
+    if (can('Caravan')) {
+      var caravans = count(['Caravan']);
+      var wonderCity = empire.wonderCity === null ||
+                       empire.wonderCity === city.id ? null :
+                       game.cityById(empire.wonderCity);
+      if (wonderCity && wonderCity.production.kind === 'wonder' &&
+          this.land[wonderCity.pos] === this.land[city.pos] && caravans < 3 &&
+          prodCost(wonderCity.production) - wonderCity.shieldsStored >
+            CARAVAN_SHIELDS * (caravans + 1)) return unit('Caravan');
+    }
+    if (can('Diplomat') && count(['Diplomat']) < 1 &&
+        this.sameIsland(city).some(function (c) { return !self.robbed(c); }))
+      return unit('Diplomat');
+
+    /* The bomb, for cities worth it */
+    if (surplus >= 4 && can('Nuclear') && count(['Nuclear']) < 2 &&
+        this.foreignCities().some(function (c) {
+          return map.distance(c.pos, city.pos) <= UNIT.Nuclear.moves &&
+                 self.nuclearValue(c) >= AI_NUKE_VALUE;
+        })) return unit('Nuclear');
+
+    /* Aircraft: against enemies in range of the city, or for a Carrier */
+    var distant = can('Carrier') ? this.distantCities() : [];
+    var reach = function (type) {
+      return distant.length > 0 || self.enemies.some(function (e) {
+        return map.distance(e.pos, city.pos) <= AI_AIR_RANGE[type];
+      });
+    };
+    if (surplus >= 4 && can('Bomber') && reach('Bomber') &&
+        count(['Bomber']) < 2 + Math.floor(n / 4)) return unit('Bomber');
+    if (surplus >= 3 && can('Fighter') && reach('Fighter') &&
+        count(['Fighter']) < 1 + Math.floor(n / 6)) return unit('Fighter');
+    if (surplus >= 5 && distant.length > 0 && count(['Carrier']) < 1 &&
+        this.countUnits(['Bomber', 'Fighter'], null) >= 2)
+      return unit('Carrier');
+
+    /* Warships, once there is somebody at sea. Submarines are the cheapest
+     * for their strength */
+    var ships = ['Submarine', 'Battleship', 'Cruiser', 'Ironclad'];
+    if (city.coastal && surplus >= 3 && count(ships) < 1 + Math.floor(n / 6) &&
+        this.enemies.some(function (e) { return game.atSea(e.pos); }))
+      for (var k = 0; k < ships.length; k++)
+        if (can(ships[k])) return unit(ships[k]);
+
+    /* Trade, when there are troops enough */
+    if (can('Caravan') && empire.attackers >= n / 2 &&
+        count(['Caravan']) < 1 && this.sameIsland(city).length > 0)
+      return unit('Caravan');
+    return null;
+  };
+
+  /*** Caravans and Diplomats ***/
+
+  A.moveAgents = function () {
+    var self = this;
+    this.ownUnits().filter(function (u) {
+      return UNIT[u.type].trader || UNIT[u.type].diplomat;
+    }).forEach(function (unit) {
+      for (var k = 0; k < MAX_STEPS; k++) {
+        var u = self.game.unitById(unit.id);
+        if (!u || u.moves === 0 || !self.agentStep(u)) break;
+      }
+    });
+  };
+
+  /* One step; false when it is done for the turn */
+  A.agentStep = function (unit) {
+    var trader = UNIT[unit.type].trader, self = this, game = this.game;
+    var paths = this.paths(unit), best = null, bs = 0;
+    var consider = function (city, value) {
+      var turns = city.pos === unit.pos ? 0 :
+                  self.turnsAway(unit, paths, city.pos);
+      if (turns === UNREACHABLE) return;
+      if (best === null || value - 3 * turns > bs) {
+        best = city;
+        bs = value - 3 * turns;
+      }
+    };
+    if (trader)
+      this.ownCities().forEach(function (c) {
+        if (c.production.kind === 'wonder' &&
+            c.shieldsStored < prodCost(c.production)) consider(c, 200);
+      });
+    this.foreignCities().forEach(function (c) {
+      /* The farther from home, the better the trade */
+      if (!trader) {
+        if (!self.robbed(c)) consider(c, 100);
+      } else if (unit.home !== null && game.ownCity(self.id, unit.home))
+        consider(c, 20 + 4 * game.map.distance(
+          game.cityById(unit.home).pos, c.pos));
+    });
+    if (best && best.pos === unit.pos)
+      return this.act(game.helpWonder(this.id, unit.id)) && false;
+    if (best) {
+      var near = game.map.distance(unit.pos, best.pos) <= 1;
+      var moved = this.stepTowards(unit, best.pos);
+      /* It did its work there, whatever it found */
+      if (moved && near && !trader) this.spied[best.id] = game.turn + 50;
+      return moved;
+    }
+    /* Nothing to do yet: wait in a city */
+    var home = this.nearestOwnCity(paths);
+    if (home !== null && home !== unit.pos) return this.stepTowards(unit, home);
+    return this.fortify(unit);
+  };
+
+  /*** Aircraft ***/
+
+  /* In a city or on a Carrier */
+  A.based = function (u) {
+    return !!this.game.cityAt(u.pos) ||
+           (u.ship !== null && !!this.game.unitById(u.ship));
+  };
+
+  A.aircraft = function () {
+    return this.ownUnits().filter(function (u) { return UNIT[u.type].air; });
+  };
+
+  A.moveAircraft = function () {
+    var self = this;
+    this.aircraft().forEach(function (u) { self.flyAircraft(u.id); });
+  };
+
+  A.flyAircraft = function (id) {
+    var g = this.game, u = g.unitById(id);
+    if (!u) return;
+    /* Bombers come back the turn after their attack */
+    if (!this.based(u)) {
+      this.flyHome(u);
+      if (!this.based(u)) return;
+    }
+    if (UNIT[u.type].nuclear) {
+      if (!this.launchNuclear(u)) this.rebase(u);
+      return;
+    }
+    for (var k = 0; k < 4; k++) {
+      u = g.unitById(id);
+      if (!u || !this.based(u) || u.moves < MOVE_FRAC) return;
+      var paths = this.paths(u), target = this.airTarget(u, paths);
+      if (target === null) {
+        this.rebase(u);
+        return;
+      }
+      this.fly(u, paths, target);
+      u = g.unitById(id);
+      /* A Fighter has to be back on the same turn */
+      if (u && u.moves > 0) this.flyHome(u);
+    }
+  };
+
+  /* Follows a path to its end; attacks if there is an enemy there */
+  A.fly = function (unit, paths, to) {
+    if (paths.dist[to] === UNREACHABLE) return;
+    var way = [];
+    for (var i = to; i >= 0 && i !== paths.start; i = paths.prev[i])
+      way.unshift(i);
+    for (var k = 0; k < way.length; k++) {
+      if (!this.game.unitById(unit.id) || unit.moves === 0 ||
+          !this.move(unit, way[k])) return;
+    }
+  };
+
+  /* To the nearest city, or Carrier with room */
+  A.flyHome = function (unit) {
+    var g = this.game, self = this, paths = this.paths(unit), best = null;
+    if (this.based(unit)) return;
+    this.ownCities().map(function (c) { return c.pos; }).concat(
+      this.ownUnits().filter(function (s) {
+        return UNIT[s.type].carriesAir && g.freeSpace(s) > 0;
+      }).map(function (s) { return s.pos; })
+    ).forEach(function (pos) {
+      if (best === null || paths.dist[pos] < paths.dist[best]) best = pos;
+    });
+    if (best !== null) self.fly(unit, paths, best);
+  };
+
+  /* The best enemy to attack from its base and come back in time */
+  A.airTarget = function (unit, paths) {
+    var self = this, best = null, bs = 0, info = UNIT[unit.type];
+    var moves = Math.floor(unit.moves / MOVE_FRAC);
+    Object.keys(this.enemyAt).forEach(function (key) {
+      var pos = +key, d = paths.dist[pos];
+      if (d === UNREACHABLE) return;
+      d /= MOVE_FRAC;
+      /* There, the attack, and (Fighters) back */
+      if ((info.range > 1 ? d : 2 * d - 1) > moves) return;
+      if (!self.worthAttacking(unit, pos)) return;
+      var o = self.attackOdds(unit, pos);
+      var s = o.p * (o.value + (self.cityAt(pos) ? 30 : 0));
+      if (s > bs) { best = pos; bs = s; }
+    });
+    return best;
+  };
+
+  /* With nothing to attack: to the port of a Carrier that waits for
+   * aircraft, or to the city closest to the enemy */
+  A.rebase = function (unit) {
+    var g = this.game, map = g.map, self = this;
+    if (unit.ship !== null || !this.cityAt(unit.pos)) return;
+    var carrier = UNIT[unit.type].nuclear ? null :
+      this.ownUnits().filter(function (s) {
+        return UNIT[s.type].carriesAir && g.cityAt(s.pos);
+      })[0];
+    var goals = carrier && this.distantCities().length > 0 ? [carrier.pos] :
+      this.foreignCities().map(function (c) { return c.pos; });
+    if (goals.length === 0) return;
+    var far = function (pos) {
+      return Math.min.apply(null, goals.map(function (q) {
+        return map.distance(pos, q);
+      }));
+    };
+    var paths = this.paths(unit), best = null, bs = far(unit.pos);
+    this.ownCities().forEach(function (c) {
+      if (paths.dist[c.pos] > unit.moves || c.pos === unit.pos) return;
+      /* Not where nobody defends it */
+      if (self.garrisonSize(c) === 0) return;
+      var s = far(c.pos);
+      if (s < bs) { best = c.pos; bs = s; }
+    });
+    if (best !== null) this.fly(unit, paths, best);
+  };
+
+  /* What a nuclear attack on a city would destroy; 0 if it would hurt us */
+  A.nuclearValue = function (city) {
+    var map = this.game.map, near = function (x) {
+      return map.distance(x.pos, city.pos) <= 1;
+    };
+    if (this.shielded[city.id] || this.ownCities().some(near)) return 0;
+    var v = 15 * city.size;
+    this.enemies.filter(near).forEach(function (u) { v += UNIT[u.type].cost; });
+    this.ownUnits().filter(near).forEach(function (u) {
+      v -= 2 * UNIT[u.type].cost;
+    });
+    return Math.max(v, 0);
+  };
+
+  A.launchNuclear = function (unit) {
+    var paths = this.paths(unit), self = this, best = null, bs = 0;
+    this.foreignCities().forEach(function (c) {
+      if (paths.dist[c.pos] > unit.moves) return;
+      var v = self.nuclearValue(c);
+      if (v >= AI_NUKE_VALUE && v > bs) { best = c; bs = v; }
+    });
+    if (!best) return false;
+    var size = best.size;
+    this.fly(unit, paths, best.pos);
+    /* An SDI Defense stopped it: no more on this city */
+    if (size > 1 && best.size === size && !this.game.unitById(unit.id))
+      this.shielded[best.id] = true;
+    return true;
+  };
+
+  /*** Warships and Carriers ***/
+
+  /* Where a warship goes to attack: an enemy ship, or the sea next to an
+   * enemy city */
+  A.seaTarget = function (unit, paths) {
+    var self = this, map = this.game.map, best = null, bs = 0;
+    var consider = function (pos, value) {
+      var turns = self.turnsAway(unit, paths, pos);
+      if (turns > 10) return;
+      if (best === null || value - 3 * turns > bs) {
+        best = pos;
+        bs = value - 3 * turns;
+      }
+    };
+    Object.keys(this.enemyAt).forEach(function (key) {
+      var pos = +key;
+      if (!self.worthAttacking(unit, pos)) return;
+      if (self.game.atSea(pos)) consider(pos, 40);
+      else map.neighbors(pos).forEach(function (j) {
+        if (j !== unit.pos && map.tiles[j].type === 'Ocean' &&
+            self.enemyUnitsAt(j).length === 0) consider(j, 20);
+      });
+    });
+    return best;
+  };
+
+  /* A Carrier waits in port for two aircraft, stays where they can strike a
+   * distant enemy, and goes back when it has none left */
+  A.moveCarrier = function (id) {
+    var g = this.game, map = g.map, self = this;
+    /* Not while some of its aircraft may be on their way back */
+    var waiting = this.aircraft().some(function (u) { return !self.based(u); });
+    for (var k = 0; k < MAX_STEPS && !waiting; k++) {
+      var ship = g.unitById(id);
+      if (!ship || ship.moves === 0) return;
+      var paths = this.paths(ship), port = !!g.cityAt(ship.pos);
+      var planes = port ? g.unitsAt(ship.pos).filter(function (u) {
+        return UNIT[u.type].air && !UNIT[u.type].nuclear;
+      }) : g.cargo(ship);
+      var goal = planes.length >= (port ? 2 : 1) ? this.strikePoint(paths)
+                                                 : null;
+      if (goal === null) goal = this.nearestOwnCity(paths);
+      if (goal === null || goal === ship.pos) break;
+      if (port)
+        planes.slice(0, UNIT[ship.type].capacity).forEach(function (u) {
+          g.giveOrders(self.id, u.id, 'Sentry');
+        });
+      var next = this.firstStep(paths, goal);
+      if (next === null || !this.move(ship, next)) break;
+    }
+    if (g.unitById(id)) g.skipUnit(this.id, id);
+  };
+
+  /* The nearest sea from where Fighters reach a distant enemy city */
+  A.strikePoint = function (paths) {
+    var map = this.game.map, best = null, r = AI_AIR_RANGE.Fighter - 1;
+    this.distantCities().forEach(function (c) {
+      for (var dy = -r; dy <= r; dy++)
+        for (var dx = -r; dx <= r; dx++) {
+          /* Not next to the city */
+          if (Math.max(Math.abs(dx), Math.abs(dy)) < 3) continue;
+          var j = map.wrap(c.pos, dx, dy);
+          if (j < 0 || paths.dist[j] === UNREACHABLE ||
+              map.tiles[j].type !== 'Ocean') continue;
+          if (best === null || paths.dist[j] < paths.dist[best]) best = j;
+        }
+    });
+    return best;
   };
 
   /*** Colonies overseas ***/
@@ -965,7 +1409,7 @@ function AIPlayer(game, id) {
 
   A.carriers = function () {
     return this.ownUnits().filter(function (u) {
-      return UNIT[u.type].capacity > 0;
+      return isFerry(UNIT[u.type]);
     });
   };
 
@@ -982,7 +1426,7 @@ function AIPlayer(game, id) {
     if (!this.wantFerry) return false;
     var g = this.game, self = this, ships = this.carriers();
     var building = this.ownCities().some(function (c) {
-      return c.production.kind === 'unit' && UNIT[c.production.id].capacity > 0;
+      return c.production.kind === 'unit' && isFerry(UNIT[c.production.id]);
     });
     if (ships.length === 0 && !building) return false;
     var best = null, bs = 0;

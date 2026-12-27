@@ -13,10 +13,10 @@ var WONDER = indexBy(WONDERS);
 var PART = indexBy(SPACE_PARTS);
 var UNIT = indexBy(UNIT_TYPES);
 var TRIBE = indexBy(TRIBES);
+var GOVERNMENT = indexBy(GOVERNMENTS);
 
 var MOVE_FRAC = 3;          /* Moves are counted in thirds: roads cost 1/3 */
 var MAX_HP = 10;
-var MAX_RATE = 8;           /* Tax, luxury and science are in tenths */
 var MAX_SPACE_STRUCTURALS = 16;
 var FREE_UNITS_PER_CITY = 2;
 var BASE_CONTENT = 4;
@@ -53,7 +53,7 @@ function prodDescribe(p) {
   switch (p.kind) {
     case 'unit':
       return info.attack + '/' + info.defense + '/' + info.moves +
-             ' upkeep ' + info.upkeep;
+             ' upkeep ' + info.upkeep + (info.notes ? '  ' + info.notes : '');
     case 'imp':
       return info.effect + ' (upkeep ' + info.maintenance + ')';
     default:
@@ -118,11 +118,53 @@ function researchCost(civ) {
   return 12 * (n + 2) + Math.floor(n * n / 8);
 }
 
+/*** Governments ***/
+
+function government(civ) { return GOVERNMENT[civ.government]; }
+
+/* Only after discovering its technology */
+function canGovern(civ, id) { return hasTech(civ, GOVERNMENT[id].tech); }
+
+/* Tax, luxury and science rates are in tenths */
+function maxRate(civ) { return government(civ).maxRate; }
+
+/* Brings the rates down to what the government allows */
+function clampRates(civ) {
+  var max = maxRate(civ);
+  civ.taxRate = Math.min(civ.taxRate, max);
+  civ.luxRate = Math.min(civ.luxRate, max);
+  var excess = sciRate(civ) - max;
+  if (excess <= 0) return;
+  var toTax = Math.min(excess, max - civ.taxRate);
+  civ.taxRate += toTax;
+  civ.luxRate += excess - toTax;
+}
+
+/* A tile's yield under a government (changes y) */
+function governYield(gov, y) {
+  if (gov.id === 'Despotism')
+    ['food', 'shields', 'trade'].forEach(function (k) { if (y[k] > 2) y[k]--; });
+  if ((gov.id === 'Republic' || gov.id === 'Democracy') && y.trade > 0)
+    y.trade++;
+}
+
 function sciRate(civ) { return 10 - civ.taxRate - civ.luxRate; }
 
-/* worldWonders: [{wonder, owner, city}] */
+/* The Colossus, but Darwin's Voyage */
+function theWonder(w) {
+  var name = WONDER[w].name;
+  return (/'s? /.test(name) ? '' : 'the ') + name;
+}
+
+/* Some wonders stop working when their owner learns a later technology */
+function wonderObsolete(civ, w) {
+  return WONDER[w].obsolete !== null && hasTech(civ, WONDER[w].obsolete);
+}
+
+/* Whether a player has a wonder that still works.
+ * worldWonders: [{wonder, owner, city}] */
 function hasWonder(game, owner, w) {
-  return game.worldWonders.some(function (x) {
+  return !wonderObsolete(game.civs[owner], w) && game.worldWonders.some(function (x) {
     return x.wonder === w && x.owner === owner;
   });
 }
@@ -136,13 +178,14 @@ function canBuild(game, civ, city, p) {
   switch (p.kind) {
     case 'unit':
       if (!hasTech(civ, info.tech)) return false;
-      if (info.obsoleteBy && hasTech(civ, UNIT[info.obsoleteBy].tech))
-        return false;
+      if (info.obsolete !== null && hasTech(civ, info.obsolete)) return false;
+      if (info.nuclear && !wonderBuilt(game, 'ManhattanProject')) return false;
       return !info.sea || city.coastal;
     case 'imp':
       return hasTech(civ, info.tech) && !cityHas(city, p.id) &&
-             (info.requires === null || cityHas(city, info.requires)) &&
-             (!info.coastal || city.coastal);
+             (info.requires === null || cityHas(city, info.requires) ||
+              (info.requires === 'Factory' && cityHas(city, 'MfgPlant'))) &&
+             (!info.water || nearWater(game, city));
     case 'wonder':
       return hasTech(civ, info.tech) && !wonderBuilt(game, p.id);
     default:
@@ -152,6 +195,27 @@ function canBuild(game, civ, city, p) {
              (p.id !== 'Structural' ||
               civ.spaceship.structurals < MAX_SPACE_STRUCTURALS);
   }
+}
+
+/* Next to a river or the ocean */
+function nearWater(game, city) {
+  return city.coastal || game.map.neighborhood(city.pos).some(function (j) {
+    return game.map.at(j).river;
+  });
+}
+
+/*** Kinds of units (info: an entry of UNIT_TYPES) ***/
+
+function isLand(info) { return !info.sea && !info.air; }
+
+/* Land units that fight and hold cities */
+function isLandMilitary(info) {
+  return isLand(info) && !info.settler && !info.trader && !info.diplomat;
+}
+
+/* Carriers take aircraft, the other ships land units */
+function canCarry(ship, info) {
+  return ship.capacity > 0 && (ship.carriesAir ? info.air : isLand(info));
 }
 
 function allProduction() {
@@ -173,7 +237,7 @@ function availableProduction(game, civ, city) {
 function defaultProduction(game, civ, city) {
   var best = UNIT.Militia;
   UNIT_TYPES.forEach(function (u) {
-    if (u.sea || u.settler) return;
+    if (!isLandMilitary(u)) return;
     if (!canBuild(game, civ, city, P('unit', u.id))) return;
     if (u.defense > best.defense ||
         (u.defense === best.defense && u.cost < best.cost)) best = u;
@@ -183,10 +247,14 @@ function defaultProduction(game, civ, city) {
 
 function techUnlocks(t) {
   var v = [];
+  GOVERNMENTS.forEach(function (g) {
+    if (g.tech === t) v.push('government');
+  });
   UNIT_TYPES.forEach(function (u) { if (u.tech === t) v.push(u.name); });
   IMPROVEMENTS.forEach(function (i) { if (i.tech === t) v.push(i.name); });
   WONDERS.forEach(function (w) { if (w.tech === t) v.push(w.name); });
   SPACE_PARTS.forEach(function (p) { if (p.tech === t) v.push(p.name); });
+  if (t === 'BridgeBuilding') v.push('roads over rivers');
   if (t === 'Railroad') v.push('railroads');
   if (t === 'FusionPower') v.push('faster spaceships');
   return v;

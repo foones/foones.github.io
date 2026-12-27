@@ -7,7 +7,8 @@ var INFO_MAX_UNITS = 5;
 var PAUSE_AFTER_MOVE_MS = 500;
 var ATTACK_FRAMES = 8, ATTACK_FRAME_MS = 25;
 var BLINKING_PERIOD_MS = 200;
-var SAVE_KEY = 'civjs-save-v1';
+var SAVE_KEY = 'civjs-save-v2';
+var OLD_SAVE_KEY = 'civjs-save-v1';   /* Before the tables of Civ 1 */
 
 var ATTACK_CHRS = [124, 47, 45, 92];
 var RIVER_CHRS = [
@@ -36,7 +37,15 @@ var UI = {
   animations: [],               /* Pending attack animations */
   turnFirstMessage: 0,          /* Message count when our turn began */
 
+  alerts: [],                   /* Cities that finished a building: news to
+                                 * show one by one: {city, prod} */
+  alert: null,                  /* The one being shown */
+  alertDone: null,              /* What goes on after them, in mid-turn */
+  alertCursor: null,            /* Where the cursor was before them */
+  terrainReturn: 'ViewingMap',
+
   viewCity: null,
+  cityReturn: 'ViewingMap',
   cityCursor: [0, 0],
   menu: null,
   menuReturn: 'ViewingMap',
@@ -93,13 +102,26 @@ UI.selectedUnit = function () {
   return this.selected === null ? null : this.game.unitById(this.selected);
 };
 
+/* Our city closest to the cursor (the map wraps around), or null */
+UI.closestCity = function () {
+  var map = this.game.map, pos = this.cursorPos(), best = null, bd = 0;
+  this.game.ownCities(this.me).forEach(function (c) {
+    var d = map.delta(pos, c.pos), dd = d[0] * d[0] + d[1] * d[1];
+    if (best === null || dd < bd) { best = c; bd = dd; }
+  });
+  return best;
+};
+
 /*** Drawing ***/
 
 UI.draw = function () {
   if (this.situation === 'Uninitialized') return;
   Screen.clear();
   switch (this.situation) {
-    case 'ViewingMap': case 'CurrentUnitActions': this.drawMapView(); break;
+    case 'ViewingMap': case 'CurrentUnitActions': case 'TerrainView':
+      this.drawMapView();
+      break;
+    case 'Alert': this.drawMapView(); this.drawAlert(); break;
     case 'CityView': this.drawCityView(); break;
     case 'EmpireView': this.drawEmpire(); break;
     case 'Setup': this.drawSetup(); break;
@@ -144,14 +166,16 @@ UI.drawMapView = function () {
   var self = this, map = this.game.map;
   this.drawLittleMap();
 
-  var cities = this.visibleCities(), cityTiles = {};
+  /* The bare terrain: no cities, units, roads or works on the land */
+  var bare = this.situation === 'TerrainView';
+  var cities = bare ? [] : this.visibleCities(), cityTiles = {};
   cities.forEach(function (c) { cityTiles[c.pos] = true; });
   for (var i = 0; i < MAP_WIDTH_TILES; i++)
     for (var j = 0; j < MAP_HEIGHT_TILES; j++) {
       var pos = this.screenToMap(i, j);
       if (pos === null) continue;
-      this.putTerrain(i, j, pos);
-      this.putRoad(i, j, pos, cityTiles);
+      this.putTerrain(i, j, pos, bare);
+      if (!bare) this.putRoad(i, j, pos, cityTiles);
     }
 
   cities.forEach(function (c) {
@@ -159,7 +183,7 @@ UI.drawMapView = function () {
     if (s) self.putCityName(s[0], s[1], c);
   });
   /* Ships hide what they carry */
-  var game = this.game, shown = this.visibleUnits();
+  var game = this.game, shown = bare ? [] : this.visibleUnits();
   shown.filter(function (u) { return game.aboard(u); })
        .concat(shown.filter(function (u) { return !game.aboard(u); }))
        .forEach(function (u) {
@@ -170,7 +194,7 @@ UI.drawMapView = function () {
     if (s) self.putCity(s[0], s[1], c);
   });
   var sel = this.selectedUnit();
-  if (sel) this.drawUnit(sel);
+  if (sel && !bare) this.drawUnit(sel);
 
   this.putCursorIndicator();
   if (this.attacking !== null) this.putAttackIndicator(this.attacking);
@@ -231,10 +255,10 @@ UI.terrainGlyph = function (tr) {
   }
 };
 
-UI.putTerrain = function (i, j, pos) {
+UI.putTerrain = function (i, j, pos, bare) {
   var tr = this.terrainAt(pos), g = this.terrainGlyph(tr);
   /* Terrain improvements tint the background */
-  var bg = tr.mine ? [70, 45, 0] : tr.irrigation ? [0, 40, 70] : null;
+  var bg = bare ? null : tr.mine ? [70, 45, 0] : tr.irrigation ? [0, 40, 70] : null;
   Screen.putChar(i, j, g[0], g[1], bg);
   this.putRiver(i, j, pos);
 };
@@ -340,13 +364,15 @@ UI.putInfo = function () {
   y--;
   Screen.putText(x0, y, describeTerrain(this.terrainAt(pos)), COL_WHITE, null);
   y--;
-  var city = this.visibleCities().filter(function (c) { return c.pos === pos; })[0];
+  var bare = this.situation === 'TerrainView';
+  var city = bare ? null :
+    this.visibleCities().filter(function (c) { return c.pos === pos; })[0];
   if (city)
     Screen.putText(x0, y, truncate(city.name + ' (' + game.tribeName(city.owner) +
                    ') size ' + city.size, xf - x0 + 1),
                    tribeBg(game.civs[city.owner].tribe), null);
   y--;
-  var here = this.unitsAt(pos);
+  var here = bare ? [] : this.unitsAt(pos);
   for (var k = 0; k < Math.min(here.length, INFO_MAX_UNITS); k++)
     Screen.putText(x0, y - INFO_MAX_UNITS + k,
                    truncate(this.describeUnit(here[k]), xf - x0 + 1),
@@ -366,6 +392,7 @@ UI.putInfo = function () {
   var lines = [
     [game.tribeName(this.me) + '  Turn ' + game.turn + ' (' + year(game.turn) +
      ')', COL_WHITE],
+    ['Government: ' + government(civ).name, COL_GRAY],
     ['Gold ' + civ.gold + ' (' + signed(civ.income) + '/turn)', COL_YELLOW],
     ['Tax ' + civ.taxRate * 10 + '% Lux ' + civ.luxRate * 10 + '% Sci ' +
      sciRate(civ) * 10 + '%', COL_GRAY],
@@ -405,6 +432,7 @@ UI.selectedUnitHidden = function () {
 UI.describeSituation = function () {
   switch (this.situation) {
     case 'ViewingMap': return 'MAP ' + this.describeCursor();
+    case 'TerrainView': return 'TERRAIN ' + this.describeCursor();
     case 'CurrentUnitActions':
       var u = this.selectedUnit();
       if (!u) return 'UNIT';
@@ -422,8 +450,11 @@ UI.describeSituation = function () {
 UI.describeCommands = function () {
   switch (this.situation) {
     case 'ViewingMap':
-      return '`hjklyubn`/arrows scroll `Tab` unit `v` city `e`mpire ' +
-             '`t` research `o` log `?` help `Enter` end turn `Q`uit';
+      return '`hjkl..` scroll `Tab` unit `v` city `z` terrain ' +
+             '`e`mpire `g`overnment `t`ech `o` log `?` help `Enter` end turn `Q`uit';
+    case 'TerrainView':
+      return '`hjklyubn`/arrows scroll (with shift, faster) `z` or `Esc` ' +
+             'back to the full map `?` help';
     case 'CurrentUnitActions':
       var u = this.selectedUnit(), info = u && UNIT[u.type];
       if (info && info.sea)
@@ -433,6 +464,15 @@ UI.describeCommands = function () {
       if (info && info.settler)
         return '`hjklyubn`/arrows move `c`ity `r`oad `i`rrigate `m`ine ' +
                '`s`entry `Space` done `w`ait `D`isband `Esc` map `?` help';
+      if (info && info.trader)
+        return '`hjklyubn`/arrows move (into a foreign city: trade) `H`elp ' +
+               'wonder `s`entry `Space` done `Esc` map `?` help';
+      if (info && info.diplomat)
+        return '`hjklyubn`/arrows move (into a foreign city: steal) `s`entry ' +
+               '`Space` done `w`ait `Esc` map `?` help';
+      if (info && info.air)
+        return '`hjklyubn`/arrows fly `s`entry `Space` done `w`ait `Tab` next ' +
+               'unit `D`isband `Esc` map `?` help';
       return '`hjklyubn`/arrows move `f`ortify `s`entry (boards ships in ' +
              'port) `Space` done `w`ait `D`isband `Esc` map `?` help';
   }
@@ -502,6 +542,8 @@ UI.installGame = function (game) {
   this.endOfTurn = false;
   this.gameOver = null;
   this.animations = [];
+  this.alerts = [];
+  this.alert = this.alertDone = this.alertCursor = null;
   this.situation = 'ViewingMap';
   this.turnFirstMessage = this.messageCount();
   game.listeners = [function (e) { self.onGameEvent(e); }];
@@ -540,6 +582,8 @@ UI.onGameEvent = function (e) {
   if (e.type === 'attack') {
     var involved = e.attacker.owner === this.me || e.defender.owner === this.me;
     if (involved && this.known(e.to)) this.animations.push(e.to);
+  } else if (e.type === 'built' && e.owner === this.me) {
+    this.alerts.push({city: e.city, prod: e.prod});
   }
 };
 
@@ -557,6 +601,7 @@ UI.advance = function () {
     return;
   }
   this.ais[p].playTurn();
+  this.meetCivs();
   this.draw();
   setTimeout(function () { self.advance(); }, 0);
 };
@@ -581,6 +626,8 @@ UI.endGame = function (how, won) {
   this.myTurn = false;
   this.menu = null;
   this.prompt = null;
+  this.alerts = [];
+  this.alert = this.alertDone = this.alertCursor = null;
   this.situation = 'GameOver';
   this.deleteSave();
   this.draw();
@@ -589,7 +636,68 @@ UI.endGame = function (how, won) {
 UI.startTurn = function () {
   this.myTurn = true;
   this.endOfTurn = false;
+  this.meetCivs();
   this.save();
+  if (this.alerts.length > 0) this.startAlerts(null);
+  else this.beginOrders();
+};
+
+/* Greetings from the civilizations we see for the first time */
+UI.meetCivs = function () {
+  var game = this.game, self = this;
+  game.newContacts(this.me).forEach(function (a) {
+    self.alerts.push(a);
+    self.addMessage('We meet the ' + game.tribeName(a.greet) + ', led by ' +
+                    game.civs[a.greet].leader + '.');
+  });
+};
+
+/* Shows the pending alerts and then calls `done`, back where we were; by
+ * default, the turn begins */
+UI.startAlerts = function (done) {
+  this.alertCursor = [this.cx, this.cy, this.vx, this.vy];
+  var situation = this.situation, self = this;
+  this.alertDone = done && function () {
+    self.situation = situation;
+    done();
+  };
+  this.nextAlert();
+};
+
+/* Shows the next alert (a finished building or wonder, or a greeting); after
+ * the last one, the turn goes on */
+UI.nextAlert = function () {
+  this.menu = null;
+  this.prompt = null;
+  this.alert = this.alerts.shift() || null;
+  if (this.alert) {
+    if (this.alert.greet !== undefined) {
+      if (!this.game.civs[this.alert.greet].alive) return this.nextAlert();
+      this.centerOn(this.alert.pos);
+    } else {
+      var city = this.game.cityById(this.alert.city);
+      if (!city || city.owner !== this.me) return this.nextAlert();
+      this.centerOn(city.pos);
+    }
+    this.situation = 'Alert';
+    this.draw();
+    return;
+  }
+  if (this.alertCursor) {
+    var c = this.alertCursor;
+    this.cx = c[0]; this.cy = c[1]; this.vx = c[2]; this.vy = c[3];
+    this.alertCursor = null;
+  }
+  var done = this.alertDone;
+  this.alertDone = null;
+  if (done) return done();
+  this.situation = 'ViewingMap';
+  this.beginOrders();
+};
+
+/* The units (and research, if there is none) wait for orders */
+UI.beginOrders = function () {
+  this.cityReturn = this.terrainReturn = 'CurrentUnitActions';
   this.selectNextNeedingOrders(false);
   if (this.selected !== null && this.situation === 'ViewingMap')
     this.situation = 'CurrentUnitActions';
@@ -733,7 +841,10 @@ UI.unitCommand = function (action) {
   this.playAnimations(function () {
     self.lockedUntil = 0;
     if (self.checkGameOver()) return;
-    self.afterUnitAction(id);
+    self.meetCivs();
+    if (self.alerts.length > 0)
+      self.startAlerts(function () { self.afterUnitAction(id); });
+    else self.afterUnitAction(id);
   });
 };
 
@@ -869,6 +980,8 @@ UI.onKey = function (e) {
     return;
   }
   if (Date.now() < this.lockedUntil) return;
+  /* A key held down (to end the turn) must not dismiss an alert unread */
+  if (this.situation === 'Alert' && e.repeat) return;
   var inGame = ['Uninitialized', 'Setup', 'Resume', 'Waiting', 'Prompt',
                 'Help', 'GameOver'].indexOf(this.situation) < 0;
   if (inGame && (p.key === 'F1' || p.key === '?')) {
@@ -883,6 +996,8 @@ UI.onKey = function (e) {
     case 'MessageLog': this.handleLogKey(p); break;
     case 'GameOver': this.handleGameOverKey(p); break;
     case 'ViewingMap': this.handleViewingKey(p); break;
+    case 'TerrainView': this.handleTerrainKey(p); break;
+    case 'Alert': this.handleAlertKey(p); break;
     case 'CurrentUnitActions': this.handleUnitKey(p); break;
     case 'CityView': this.handleCityViewKey(p); break;
     case 'Menu': this.handleMenuKey(p); break;
@@ -895,16 +1010,10 @@ UI.handleGlobalKey = function (p) {
   if (p.shift) return false;
   switch (p.key) {
     case 'v':
-      var pos = this.cursorPos(), me = this.me;
-      var here = this.game.cities.filter(function (c) {
-        return c.owner === me && c.pos === pos;
-      })[0];
-      var id = here ? here.id : this.ownCities()[0];
-      if (id === undefined) {
-        this.addMessage('You have no cities.');
-        this.draw();
-      } else this.openCityView(id);
+      this.viewClosestCity();
       return true;
+    case 'z': this.openTerrainView(); return true;
+    case 'g': this.openGovernmentMenu(); return true;
     case 'e': this.openEmpireView(); return true;
     case 't': this.openResearchMenu(); return true;
     case 'o': this.openLog(); return true;
@@ -912,8 +1021,43 @@ UI.handleGlobalKey = function (p) {
   return false;
 };
 
+UI.viewClosestCity = function () {
+  var city = this.closestCity();
+  if (city) return this.openCityView(city.id);
+  this.addMessage('You have no cities.');
+  this.draw();
+};
+
+/*** The bare terrain ***/
+
+UI.openTerrainView = function () {
+  this.terrainReturn = this.situation;
+  this.situation = 'TerrainView';
+  this.draw();
+};
+
+UI.handleTerrainKey = function (p) {
+  var d = keypadDirection(p), table = p.shift ? VI_FAST : VI_KEYS;
+  if (d) return this.moveView(d[0], d[1]);
+  if (table[p.key]) return this.moveView(table[p.key][0], table[p.key][1]);
+  if (p.key !== 'z' && p.key !== 'Escape') return;
+  var u = this.selectedUnit();
+  this.situation = 'ViewingMap';
+  if (this.terrainReturn === 'CurrentUnitActions' && u && this.myTurn &&
+      !this.endOfTurn) {
+    this.situation = 'CurrentUnitActions';
+    this.focusOn(u.pos);
+  }
+  this.draw();
+};
+
 UI.handleUnitKey = function (p) {
   if (this.handleGlobalKey(p)) return;
+  var unit = this.selectedUnit();
+  if (p.shift && p.key === 'h' && unit && UNIT[unit.type].trader)
+    return this.unitCommand(function (id) {
+      return UI.game.helpWonder(UI.me, id);
+    });
   var d = keypadDirection(p);
   if (d) return this.moveUnit(d[0], d[1]);
   if (VI_KEYS[p.key]) return this.moveUnit(VI_KEYS[p.key][0], VI_KEYS[p.key][1]);
@@ -982,7 +1126,7 @@ UI.save = function () {
       units: g.units, nextUnitId: g.nextUnitId, cities: g.cities,
       worldWonders: g.worldWonders, turn: g.turn, current: g.current,
       battles: g.battles, captures: g.captures,
-      turnFirstMessage: this.turnFirstMessage,
+      turnFirstMessage: this.turnFirstMessage, alerts: this.alerts,
       civs: g.civs.map(function (c) {
         var o = {};
         for (var k in c) o[k] = c[k];
@@ -1005,15 +1149,66 @@ UI.save = function () {
 UI.loadSave = function () {
   try {
     var text = localStorage.getItem(SAVE_KEY);
-    return text ? JSON.parse(text) : null;
+    if (text) return JSON.parse(text);
+    text = localStorage.getItem(OLD_SAVE_KEY);
+    return text ? migrateSave(JSON.parse(text)) : null;
   } catch (err) {
     return null;
   }
 };
 
 UI.deleteSave = function () {
-  try { localStorage.removeItem(SAVE_KEY); } catch (err) { /* ignore */ }
+  try {
+    localStorage.removeItem(SAVE_KEY);
+    localStorage.removeItem(OLD_SAVE_KEY);
+  } catch (err) { /* ignore */ }
 };
+
+/* Games saved before the tables of Civ 1: whatever has no equivalent there
+ * is dropped */
+function migrateSave(data) {
+  var units = {
+    Archers: 'Legion', Spearmen: 'Phalanx', Horsemen: 'Cavalry',
+    Swordsmen: 'Legion', Pikemen: 'Phalanx', Cavalry: 'Knights',
+    Artillery: 'Cannon', MechInfantry: 'MechInf', Howitzer: 'Artillery',
+    Caravel: 'Sail', Galleon: 'Frigate', Destroyer: 'Cruiser'
+  };
+  var wonders = {
+    GreatObservatory: 'CopernicusObservatory', GenomeProject: 'CureForCancer',
+    HagiaSophia: 'MichelangelosChapel', RoyalAcademy: 'IsaacNewtonsCollege',
+    GreatShipyard: 'MagellansExpedition', EiffelTower: 'WomensSuffrage',
+    GlobeTheatre: 'ShakespearesTheatre', HydroelectricDam: 'HooverDam',
+    NaturalHistoryMuseum: 'DarwinsVoyage'
+  };
+  var techs = {Monotheism: 'Religion'};
+  var imps = {ManufacturingPlant: 'MfgPlant'};
+  var convert = function (names, table) {
+    return function (id) { return table[names[id] || id] ? names[id] || id : null; };
+  };
+  var unit = convert(units, UNIT), wonder = convert(wonders, WONDER);
+  var tech = convert(techs, TECH), imp = convert(imps, IMP);
+  var all = function (list, f) {
+    return list.map(f).filter(function (x) { return x !== null; });
+  };
+  data.units.forEach(function (u) { u.type = unit(u.type); });
+  data.cities.forEach(function (c) {
+    c.improvements = all(c.improvements, imp);
+    c.wonders = all(c.wonders, wonder);
+    var p = c.production, f = {unit: unit, imp: imp, wonder: wonder}[p.kind];
+    var id = f ? f(p.id) : p.id;
+    c.production = id ? P(p.kind, id) : P('unit', 'Militia');
+  });
+  data.worldWonders = data.worldWonders.filter(function (w) {
+    w.wonder = wonder(w.wonder);
+    return w.wonder !== null;
+  });
+  data.civs.forEach(function (c) {
+    c.techs = all(c.techs, tech);
+    c.researching = c.researching && tech(c.researching);
+    if (!c.human) c.leader = TRIBE[c.tribe].leader;
+  });
+  return data;
+}
 
 UI.restore = function (data) {
   var g = Object.create(Game.prototype);
@@ -1034,11 +1229,23 @@ UI.restore = function (data) {
     var known = new Uint8Array(c.known.length);
     for (var k = 0; k < known.length; k++) known[k] = c.known.charCodeAt(k) - 48;
     c.known = known;
+    /* Games saved before there were governments and greetings */
+    if (!c.government) {
+      c.government = 'Despotism';
+      clampRates(c);
+    }
     return c;
+  });
+  g.civs.forEach(function (c) {
+    if (!c.met) {
+      c.met = [];
+      g.newContacts(c.id);
+    }
   });
   g.civs.forEach(function (c) { g.refresh(c.id); });
   this.installGame(g);
   this.turnFirstMessage = data.turnFirstMessage || 0;
+  this.alerts = data.alerts || [];
   this.startTurn();
 };
 

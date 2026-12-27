@@ -24,20 +24,22 @@ function newCity(id, owner, pos, name, production, coastal) {
     improvements: [], wonders: [], worked: [],
     requestedSpecialists: 0, specialist: 'Entertainer', coastal: coastal,
     turnStartShields: 0, turnStartCategory: prodCategory(production),
-    bought: false, manualTiles: false, report: null
+    bought: false, sold: false, manualTiles: false, report: null
   };
 }
 
-function cityHasWonder(city, w) { return city.wonders.indexOf(w) >= 0; }
+/* Whether a wonder in the city still works for its owner */
+function cityHasWonder(game, city, w) {
+  return city.wonders.indexOf(w) >= 0 &&
+         !wonderObsolete(game.civs[city.owner], w);
+}
 
 function cityBuyCost(city) {
   return buyCost(city.production, city.shieldsStored);
 }
 
 function sizeCap(city) {
-  if (!cityHas(city, 'Aqueduct')) return 8;
-  if (!cityHas(city, 'Sewer')) return 16;
-  return 99;
+  return cityHas(city, 'Aqueduct') ? 99 : 10;
 }
 
 /* null if the city is not growing */
@@ -74,17 +76,37 @@ var computeCity;
     return y;
   }
 
+  /* Martial law: troops in the city keep some citizens content. In the
+   * Republic and Democracy, those it has away from any city upset some. */
+  function troopsEffect(game, city) {
+    var gov = government(game.civs[city.owner]), here = 0, away = 0;
+    game.units.forEach(function (u) {
+      var info = UNIT[u.type];
+      if (u.owner !== city.owner) return;
+      if (u.pos === city.pos && isLandMilitary(info)) here++;
+      if (gov.weariness > 0 && u.home === city.id && info.attack > 0 &&
+          !game.cityAt(u.pos)) away++;
+    });
+    var each = Math.max(gov.weariness -
+                        (hasWonder(game, city.owner, 'WomensSuffrage') ? 1 : 0), 0);
+    return Math.min(here, gov.martialLaw) - each * away;
+  }
+
   function contentLimitWithoutLuxuries(game, city) {
     var o = city.owner;
-    var limit = BASE_CONTENT;
+    var limit = BASE_CONTENT + troopsEffect(game, city);
     if (cityHas(city, 'Temple'))
-      limit += hasWonder(game, o, 'Oracle') ? 4 : 2;
+      limit += (hasTech(game.civs[o], 'Mysticism') ? 2 : 1) *
+               (hasWonder(game, o, 'Oracle') ? 2 : 1);
     if (cityHas(city, 'Colosseum')) limit += 3;
-    if (cityHas(city, 'Cathedral') || hasWonder(game, o, 'HagiaSophia'))
-      limit += 3;
-    if (hasWonder(game, o, 'HangingGardens')) limit += 1;
-    if (hasWonder(game, o, 'GenomeProject')) limit += 1;
-    return limit;
+    if (cityHas(city, 'Cathedral'))
+      limit += hasWonder(game, o, 'MichelangelosChapel') ? 6 : 4;
+    if (cityHas(city, 'MassTransit')) limit += 2;
+    if (hasWonder(game, o, 'JSBachsCathedral')) limit += 2;
+    ['HangingGardens', 'UnitedNations', 'CureForCancer'].forEach(function (w) {
+      if (hasWonder(game, o, w)) limit += 1;
+    });
+    return Math.max(limit, 0);
   }
 
   /* Recomputes the tiles worked by the city and its report */
@@ -110,10 +132,8 @@ var computeCity;
       var center = o[0] === 0 && o[1] === 0;
       var tr = map.at(c);
       var y = center ? centerYield(tr) : tileYield(tr);
-      if (tr.type === 'Ocean') {
-        if (cityHas(city, 'Harbour')) y.food += 1;
-        if (cityHasWonder(city, 'Colossus')) y.trade += 1;
-      }
+      if (y.trade > 0 && cityHasWonder(game, city, 'Colossus')) y.trade += 1;
+      governYield(government(game.civs[city.owner]), y);
       r.tiles.push({offset: o, pos: c, yld: y, worked: center,
                     center: center,
                     available: center || (!taken[c] && !enemy[c])});
@@ -136,7 +156,7 @@ var computeCity;
     var settlers = game.units.filter(function (u) {
       return u.home === city.id && UNIT[u.type].settler;
     }).length;
-    var globe = cityHasWonder(city, 'GlobeTheatre');
+    var globe = cityHasWonder(game, city, 'ShakespearesTheatre');
     var baseContent = contentLimitWithoutLuxuries(game, city);
     var idle = globe ? 0 : Math.max(size - baseContent, 0);
 
@@ -210,22 +230,23 @@ var computeCity;
     r.settlerFood = supported.filter(function (u) {
       return UNIT[u.type].settler;
     }).length;
-    if (cityHas(city, 'Supermarket')) r.food += trunc(r.food / 4);
     r.foodSurplus = r.food - r.foodEaten - r.settlerFood;
     r.foodBox = (size + 1) * 10;
     r.sizeCap = sizeCap(city);
 
     /* Shields */
     var pct = 100;
-    if (cityHas(city, 'Factory')) {
-      pct += 50;
-      if (cityHas(city, 'PowerPlant') || hasWonder(game, o, 'HydroelectricDam'))
-        pct += 25;
+    var mfg = cityHas(city, 'MfgPlant');
+    if (mfg || cityHas(city, 'Factory')) {
+      pct += mfg ? 100 : 50;
+      if (['PowerPlant', 'HydroPlant', 'NuclearPlant'].some(function (i) {
+            return cityHas(city, i);
+          }) || hasWonder(game, o, 'HooverDam')) pct += 50;
     }
-    if (cityHas(city, 'ManufacturingPlant')) pct += 50;
-    if (cityHasWonder(city, 'Pyramids')) pct += 25;
+    if (cityHas(city, 'RecyclingCenter')) pct += 25;
+    if (cityHasWonder(game, city, 'Pyramids')) pct += 25;
     r.shieldBonus = percent(r.shields, pct) - r.shields;
-    var free = FREE_UNITS_PER_CITY + (hasWonder(game, o, 'EiffelTower') ? 1 : 0);
+    var free = FREE_UNITS_PER_CITY;
     var upkeeps = supported.map(function (u) { return UNIT[u.type].upkeep; })
                            .sort(function (a, b) { return b - a; });
     var upkeep = 0;
@@ -235,10 +256,11 @@ var computeCity;
 
     /* Trade and corruption */
     var cpct;
-    if (cityHas(city, 'Palace')) cpct = 0;
+    if (cityHas(city, 'Palace') || civ.government === 'Democracy') cpct = 0;
     else {
       var capital = civ.capital === null ? null : game.cityById(civ.capital);
       cpct = capital === null ? 40 :
+             civ.government === 'Communism' ? 15 :
              Math.min(trunc(game.map.distance(capital.pos, city.pos) * 3 / 2),
                       50);
       if (cityHas(city, 'Courthouse')) cpct = trunc(cpct / 2);
@@ -252,28 +274,24 @@ var computeCity;
       return city.specialist === kind ? 2 * r.specialists : 0;
     };
     var money = 100, luxp = 100, scip = 100;
-    ['Marketplace', 'Bank', 'StockExchange'].forEach(function (i) {
-      if (cityHas(city, i)) money += 50;
-    });
     ['Marketplace', 'Bank'].forEach(function (i) {
-      if (cityHas(city, i)) luxp += 50;
+      if (cityHas(city, i)) { money += 50; luxp += 50; }
     });
-    ['Library', 'University', 'ResearchLab'].forEach(function (i) {
+    ['Library', 'University'].forEach(function (i) {
       if (cityHas(city, i)) scip += 50;
     });
-    ['GreatObservatory', 'RoyalAcademy'].forEach(function (w) {
-      if (cityHasWonder(city, w)) scip += 100;
+    ['CopernicusObservatory', 'IsaacNewtonsCollege'].forEach(function (w) {
+      if (cityHasWonder(game, city, w)) scip += 100;
     });
+    if (hasWonder(game, o, 'SETIProgram')) scip += 50;
     r.gold = percent(tax, money) + spec('Taxman');
     r.luxury = percent(lux, luxp) + spec('Entertainer');
     r.science = percent(sci, scip) + spec('Scientist');
 
     /* Maintenance */
-    var exchange = hasWonder(game, o, 'GrandExchange');
     r.maintenance = 0;
     city.improvements.forEach(function (i) {
-      var m = IMP[i].maintenance;
-      if (!(exchange && m === 1)) r.maintenance += m;
+      r.maintenance += IMP[i].maintenance;
     });
   }
 

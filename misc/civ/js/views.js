@@ -37,7 +37,12 @@ UI.request = function (result) {
 /*** City view ***/
 
 UI.openCityView = function (id) {
+  if (this.situation !== 'CityView')
+    this.cityReturn = this.situation === 'ViewingMap' ? 'ViewingMap'
+                                                      : 'CurrentUnitActions';
   this.viewCity = id;
+  /* Units that moved may have changed what its citizens think */
+  this.game.refresh(this.me);
   this.cityCursor = [0, 0];
   this.situation = 'CityView';
   this.draw();
@@ -45,8 +50,11 @@ UI.openCityView = function (id) {
 
 UI.leaveCityView = function () {
   this.viewCity = null;
+  /* After changing the production of a city that finished a building */
+  if (this.alert) return this.nextAlert();
   this.situation = 'ViewingMap';
-  if (this.myTurn && !this.endOfTurn) {
+  /* From the map, back to the same place */
+  if (this.cityReturn !== 'ViewingMap' && this.myTurn && !this.endOfTurn) {
     this.selectNextNeedingOrders(false);
     if (this.selected !== null) this.situation = 'CurrentUnitActions';
   }
@@ -88,6 +96,7 @@ UI.handleCityViewKey = function (p) {
       break;
     case 'p': if (!p.shift) this.openProductionMenu(city.id); break;
     case 'g': if (!p.shift) this.request(game.buyProduction(me, city.id)); break;
+    case 'x': if (!p.shift) this.openSellMenu(city.id); break;
     case 's':
       if (!p.shift)
         this.request(game.setSpecialist(me, city.id,
@@ -202,7 +211,9 @@ UI.drawCityView = function () {
   section('Improvements (gold upkeep):', city.improvements.map(function (i) {
     return IMP[i].name + ' (' + IMP[i].maintenance + ')';
   }));
-  section('Wonders:', city.wonders.map(function (w) { return WONDER[w].name; }));
+  section('Wonders:', city.wonders.map(function (w) {
+    return WONDER[w].name + (wonderObsolete(civ, w) ? ' (obsolete)' : '');
+  }));
   section('Supported units (shield upkeep):', game.units.filter(function (u) {
     return u.home === city.id;
   }).map(function (u) {
@@ -214,7 +225,7 @@ UI.drawCityView = function () {
 
   this.putLastMessage();
   this.putCommands('`hjklyubn`/arrows move cursor `Space` work/free tile ' +
-    '(center: auto) `p` production `g` buy `s` specialists `Tab` next city ' +
+    '(center: auto) `p` production `g` buy `x` sell `s` specialists `Tab` next city ' +
     '`Esc` back');
 };
 
@@ -248,13 +259,36 @@ UI.openProductionMenu = function (cityId) {
                          surplus), 3) + ' turns' : '    never';
     var mark = p.kind === 'wonder' ? '*' : p.kind === 'part' ? '^' : '';
     return {label: mark + prodName(p),
-            detail: padLeft(cost, 4) + ' sh. ' + turns + '  ' + prodDescribe(p),
+            detail: padLeft(cost, 4) + ' sh. ' + turns + '  ' +
+                    (p.kind === 'wonder' && wonderObsolete(UI.civ(), p.id) ?
+                     '(obsolete) ' : '') + prodDescribe(p),
             action: function () {
               return game.setProduction(UI.me, cityId, p);
             }};
   });
   this.openMenu('What should ' + city.name + ' build? (* = wonder, ^ = ' +
                 'spaceship part)', items, index);
+};
+
+/* Selling improvements: one per city and turn */
+UI.openSellMenu = function (cityId) {
+  var city = this.game.cityById(cityId), game = this.game;
+  if (city.sold)
+    return this.request('only one improvement can be sold per turn in a city');
+  var items = city.improvements.filter(function (i) {
+    return i !== 'Palace';
+  }).map(function (i) {
+    return {label: IMP[i].name,
+            detail: 'sells for ' + padLeft(sellPrice(i), 3) + ' gold  ' +
+                    IMP[i].effect + ' (upkeep ' + IMP[i].maintenance + ')',
+            action: function () {
+              return game.sellImprovement(UI.me, cityId, i);
+            }};
+  });
+  if (items.length === 0)
+    return this.request(city.name + ' has no improvements to sell');
+  this.openMenu('What do you want to sell in ' + city.name + '? (one per turn)',
+                items, 0);
 };
 
 UI.openResearchMenu = function () {
@@ -277,6 +311,33 @@ UI.openResearchMenu = function () {
                 ' stored)', items, index);
 };
 
+/* A revolution. Those not discovered yet are grayed out, with what they need */
+UI.openGovernmentMenu = function () {
+  var civ = this.civ(), game = this.game, index = 0;
+  var items = GOVERNMENTS.map(function (g, k) {
+    if (g.id === civ.government) index = k;
+    var status = g.id === civ.government ? '(current) ' :
+                 canGovern(civ, g.id) ? '' :
+                 '(needs ' + TECH[g.tech].name + ') ';
+    return {label: g.name, disabled: !canGovern(civ, g.id),
+            detail: status + 'max ' + g.maxRate * 10 + '%  ' + g.effect,
+            action: function () {
+              return g.id === civ.government ? null :
+                     game.setGovernment(UI.me, g.id);
+            }};
+  });
+  this.openMenu('Revolution! What government do you want? (it changes at once)',
+                items, index);
+};
+
+/* Moves the selection of a menu, past the grayed items */
+UI.moveInMenu = function (delta) {
+  var menu = this.menu, n = menu.items.length;
+  do menu.index = (menu.index + delta + n) % n;
+  while (menu.items[menu.index].disabled);
+  this.draw();
+};
+
 UI.handleMenuKey = function (p) {
   var menu = this.menu;
   if (!menu) return this.closeMenu();
@@ -284,19 +345,19 @@ UI.handleMenuKey = function (p) {
   switch (p.key) {
     case 'Escape': this.closeMenu(); break;
     case 'j': case 'ArrowDown':
-      menu.index = (menu.index + 1) % n;
-      this.draw();
+      this.moveInMenu(1);
       break;
     case 'k': case 'ArrowUp':
-      menu.index = (menu.index + n - 1) % n;
-      this.draw();
+      this.moveInMenu(-1);
       break;
     case 'PageDown':
       menu.index = Math.min(menu.index + MENU_ROWS, n - 1);
+      if (menu.items[menu.index].disabled) this.moveInMenu(-1);
       this.draw();
       break;
     case 'PageUp':
       menu.index = Math.max(menu.index - MENU_ROWS, 0);
+      if (menu.items[menu.index].disabled) this.moveInMenu(1);
       this.draw();
       break;
     case 'Enter': case ' ':
@@ -317,6 +378,9 @@ UI.drawMenu = function () {
               width * CHAR_WIDTH, height * CHAR_HEIGHT, COL_BLACK);
   Screen.putText(MENU_LEFT + 1, MENU_TOP, truncate(menu.title, width - 2),
                  COL_YELLOW, null);
+  /* Next to grayed items, the others are white */
+  var normal = menu.items.some(function (i) { return i.disabled; }) ?
+               COL_WHITE : COL_GRAY;
   var first = menu.index >= MENU_ROWS ? menu.index + 1 - MENU_ROWS : 0;
   for (var row = 0; row < MENU_ROWS && first + row < menu.items.length; row++) {
     var k = first + row, item = menu.items[k], j = MENU_TOP + 2 + row;
@@ -324,7 +388,7 @@ UI.drawMenu = function () {
     if (selected)
       Screen.rect(MENU_LEFT * CHAR_WIDTH, j * CHAR_HEIGHT, width * CHAR_WIDTH,
                   CHAR_HEIGHT, COL_DARKBLUE);
-    var fg = selected ? COL_WHITE : COL_GRAY;
+    var fg = item.disabled ? COL_DISABLED : selected ? COL_WHITE : normal;
     Screen.putText(MENU_LEFT + 1, j, truncate(item.label, 24), fg, null);
     Screen.putText(MENU_LEFT + 26, j, truncate(item.detail, width - 27), fg,
                    null);
@@ -348,7 +412,8 @@ UI.openEmpireView = function () {
 UI.raiseRate = function (which) {
   var civ = this.civ();
   var rates = [civ.taxRate, civ.luxRate, sciRate(civ)];
-  if (rates[which] >= MAX_RATE) return;
+  var max = maxRate(civ);
+  if (rates[which] >= max) return;
   var others = [(which + 2) % 3, (which + 1) % 3];
   for (var k = 0; k < 2; k++)
     if (rates[others[k]] > 0) {
@@ -356,7 +421,7 @@ UI.raiseRate = function (which) {
       rates[which]++;
       break;
     }
-  if (rates.some(function (r) { return r > MAX_RATE; })) return;
+  if (rates.some(function (r) { return r > max; })) return;
   this.request(this.game.setRates(this.me, rates[0], rates[1]));
 };
 
@@ -373,9 +438,9 @@ UI.handleEmpireKey = function (p) {
     case 'l': this.raiseRate(1); break;
     case 's': this.raiseRate(2); break;
     case 't': this.openResearchMenu(); break;
+    case 'g': this.openGovernmentMenu(); break;
     case 'v':
-      var id = this.ownCities()[0];
-      if (id !== undefined) this.openCityView(id);
+      this.viewClosestCity();
       break;
     case 'a':
       if (this.myTurn) this.request(this.game.launchSpaceship(this.me));
@@ -393,7 +458,8 @@ UI.drawEmpire = function () {
                  civ.maintenance + ')', COL_YELLOW, null);
   Screen.putText(x, y++, 'Rates: tax ' + civ.taxRate * 10 + '%  luxuries ' +
                  civ.luxRate * 10 + '%  science ' + sciRate(civ) * 10 +
-                 '%  (max ' + MAX_RATE * 10 + '% each)', COL_WHITE, null);
+                 '%  (max ' + maxRate(civ) * 10 + '% each)', COL_WHITE, null);
+  Screen.putText(x, y++, 'Government: ' + government(civ).name, COL_WHITE, null);
   Screen.putText(x, y, civ.researching ?
     'Research: ' + TECH[civ.researching].name + '  ' + civ.scienceStored + '/' +
     researchCost(civ) + ' (+' + civ.sciencePerTurn + '/turn)' :
@@ -471,7 +537,7 @@ UI.drawEmpire = function () {
 
   this.putLastMessage();
   this.putCommands('`x` more tax `l` more luxuries `s` more science ' +
-                   '`t` research `v` cities `a` launch spaceship `Esc` back');
+                   '`t` research `g` government `v` cities `a` launch spaceship `Esc` back');
 };
 
 /*** Game setup ***/
@@ -685,6 +751,68 @@ UI.drawPrompt = function () {
     Screen.putChar(left + 2 + pr.text.length, top + 3, 95, COL_YELLOW, null);
   this.putCommands('type a name  `Backspace` erase  `Enter` accept  ' +
                    '`Esc` cancel');
+};
+
+/*** Alert: a city has finished an improvement or a wonder ***/
+
+/* After a greeting, the game goes on; otherwise any of these keys goes to
+ * the city, to choose what it builds next */
+UI.handleAlertKey = function (p) {
+  if (['Enter', ' ', 'Escape'].indexOf(p.key) < 0) return;
+  if (this.alert.greet !== undefined) return this.nextAlert();
+  var id = this.alert.city;
+  this.openCityView(id);
+  this.openProductionMenu(id);
+};
+
+/* A leader introduces themselves */
+UI.drawGreeting = function () {
+  var game = this.game, civ = game.civs[this.alert.greet];
+  var width = 64, top = 2, left = Math.floor((MAP_WIDTH_TILES - width) / 2);
+  var lines = wrapText('"' + GREETINGS[civ.tribe] + '"', width - 6);
+  var height = lines.length + 6;
+  Screen.rect(left * CHAR_WIDTH - 4, top * CHAR_HEIGHT - 4,
+              width * CHAR_WIDTH + 8, height * CHAR_HEIGHT + 8,
+              tribeBg(civ.tribe));
+  Screen.rect(left * CHAR_WIDTH, top * CHAR_HEIGHT, width * CHAR_WIDTH,
+              height * CHAR_HEIGHT, COL_DARKBLUE);
+  Screen.putText(left + 3, top + 1, civ.leader + ', leader of the ' +
+                 game.tribeName(civ.id) + ':', tribeBg(civ.tribe), null);
+  lines.forEach(function (line, k) {
+    Screen.putText(left + 3, top + 3 + k, line, COL_WHITE, null);
+  });
+  Screen.putHighlighted(left + 3, top + height - 2, '`Enter`: continue',
+                        COL_GRAY, COL_GRAY, COL_LIGHTGREEN, null);
+};
+
+UI.drawAlert = function () {
+  if (this.alert.greet !== undefined) return this.drawGreeting();
+  var city = this.game.cityById(this.alert.city), prod = this.alert.prod;
+  var wonder = prod.kind === 'wonder';
+  var title = wonder ? '* WONDER OF THE WORLD *' : 'CITY IMPROVEMENT';
+  var text = city.name + (wonder ? ' completes ' + theWonder(prod.id) :
+                          ' builds ' + prodName(prod)) + '.';
+  var more = this.alerts.length;
+  var width = Math.max(text.length, prodInfo(prod).effect.length, 46) + 6;
+  var height = 9, top = 3;
+  var left = Math.floor((MAP_WIDTH_TILES - width) / 2);
+  var center = function (j, s, fg) {
+    Screen.putText(left + Math.floor((width - s.length) / 2), top + j, s, fg,
+                   null);
+  };
+  Screen.rect(left * CHAR_WIDTH - 4, top * CHAR_HEIGHT - 4,
+              width * CHAR_WIDTH + 8, height * CHAR_HEIGHT + 8,
+              wonder ? COL_YELLOW : COL_WHITE);
+  Screen.rect(left * CHAR_WIDTH, top * CHAR_HEIGHT, width * CHAR_WIDTH,
+              height * CHAR_HEIGHT, COL_DARKBLUE);
+  center(1, title, COL_HEADING);
+  center(3, text, COL_WHITE);
+  center(4, prodInfo(prod).effect, COL_GRAY);
+  var hint = 'Enter: choose what to build next';
+  Screen.putHighlighted(left + Math.floor((width - hint.length) / 2), top + 6,
+                        '`Enter`: choose what to build next', COL_WHITE,
+                        COL_GRAY, COL_LIGHTGREEN, null);
+  if (more > 0) center(7, '(' + more + ' more after this)', COL_GRAY);
 };
 
 /*** Message log ***/

@@ -25,6 +25,8 @@ function Game(nplayers, width, height, setup) {
     this.civs.push({
       id: i, tribe: s.tribe, leader: s.leader, human: !!s.human,
       alive: true, gold: 50, taxRate: 4, luxRate: 0, techs: [],
+      government: 'Despotism',
+      met: [],                   /* Civilizations whose units we have seen */
       researching: null, scienceStored: 0, capital: null,
       income: 0, sciencePerTurn: 0, maintenance: 0,
       spaceship: newSpaceship(), citiesFounded: 0,
@@ -89,18 +91,18 @@ Game.prototype.emit = function (event) {
   this.listeners.forEach(function (f) { f(event); });
 };
 
-/* Name suggested for the n-th city of a player */
+/* Name suggested for the n-th city of a player: the next free one of its
+ * own, then of those any civilization may use */
 Game.prototype.cityName = function (p, n) {
-  var names = TRIBE[this.civs[p].tribe].cities;
-  var base = names[n % names.length];
-  var name = n < names.length ? base :
-             base + ' ' + (Math.floor(n / names.length) + 1);
-  var k = 2, self = this;
+  var names = TRIBE[this.civs[p].tribe].cities.concat(MORE_CITIES);
+  var self = this, k;
   var taken = function (x) {
     return self.cities.some(function (c) { return c.name === x; });
   };
-  while (taken(name)) name = base + ' ' + (k++);
-  return name;
+  for (k = n; k < names.length; k++) if (!taken(names[k])) return names[k];
+  var base = names[n % names.length];
+  for (k = 2; taken(base + ' ' + k);) k++;
+  return base + ' ' + k;
 };
 
 Game.prototype.nextCityName = function (p) {
@@ -112,7 +114,7 @@ Game.prototype.fullMoves = function (unit) {
   var m = info.moves * MOVE_FRAC;
   if (info.sea) {
     if (hasWonder(this, unit.owner, 'Lighthouse')) m += MOVE_FRAC;
-    if (hasWonder(this, unit.owner, 'GreatShipyard')) m += 2 * MOVE_FRAC;
+    if (hasWonder(this, unit.owner, 'MagellansExpedition')) m += MOVE_FRAC;
   }
   return m;
 };
@@ -243,8 +245,21 @@ Game.prototype.atSea = function (pos) {
 
 /* Whether a land unit is on board a ship out at sea */
 Game.prototype.aboard = function (u) {
-  return !UNIT[u.type].sea && u.ship !== null && u.ship !== undefined &&
+  return isLand(UNIT[u.type]) && u.ship !== null && u.ship !== undefined &&
          this.atSea(u.pos);
+};
+
+/* Civilizations whose units a player sees for the first time: a list of
+ * {greet: civilization, pos} */
+Game.prototype.newContacts = function (p) {
+  var civ = this.civs[p], found = [];
+  this.units.forEach(function (u) {
+    if (u.owner === p || !civ.known[u.pos] || civ.met.indexOf(u.owner) >= 0)
+      return;
+    civ.met.push(u.owner);
+    found.push({greet: u.owner, pos: u.pos});
+  });
+  return found;
 };
 
 /* The land units a ship carries */
@@ -258,11 +273,11 @@ Game.prototype.freeSpace = function (ship) {
   return UNIT[ship.type].capacity - this.cargo(ship).length;
 };
 
-/* An own ship at a position with room for one more unit */
-Game.prototype.shipWithRoom = function (p, pos) {
+/* An own ship at a position with room for one more unit of a type */
+Game.prototype.shipWithRoom = function (p, pos, type) {
   var best = null;
   this.units.forEach(function (u) {
-    if (u.owner === p && u.pos === pos && UNIT[u.type].sea &&
+    if (u.owner === p && u.pos === pos && canCarry(UNIT[u.type], UNIT[type]) &&
         this.freeSpace(u) > 0 && (!best || this.freeSpace(u) > this.freeSpace(best)))
       best = u;
   }, this);
@@ -275,7 +290,8 @@ Game.prototype.embark = function (ship) {
   if (!this.cityAt(ship.pos)) return;
   var room = UNIT[ship.type].capacity;
   var here = this.units.filter(function (u) {
-    return u.owner === ship.owner && u.pos === ship.pos && !UNIT[u.type].sea;
+    return u.owner === ship.owner && u.pos === ship.pos &&
+           canCarry(UNIT[ship.type], UNIT[u.type]);
   });
   /* Those already on this ship first */
   here.sort(function (a, b) {
@@ -404,10 +420,31 @@ Game.prototype.upkeep = function (p) {
   this.refresh(p);
 };
 
+/* An aircraft in a city or on a Carrier refuels; elsewhere it stays in the
+ * air for as many turns as its range. False if it crashed. */
+Game.prototype.keepFlying = function (u) {
+  if (!this.cityAt(u.pos)) {
+    var carrier = u.ship !== null && this.unitById(u.ship) ||
+                  this.shipWithRoom(u.owner, u.pos, u.type);
+    u.ship = carrier ? carrier.id : null;
+    if (!carrier) {
+      u.airborne = (u.airborne || 0) + 1;
+      if (u.airborne < UNIT[u.type].range) return true;
+      this.removeUnit(u.id);
+      this.notify(u.owner, 'Your ' + UNIT[u.type].name +
+                  ' ran out of fuel and crashed.');
+      return false;
+    }
+  }
+  u.airborne = 0;
+  return true;
+};
+
 Game.prototype.upkeepUnits = function (p) {
   this.wakeSentries(p);
   this.ownUnits(p).forEach(function (u) {
     var full = this.fullMoves(u);
+    if (UNIT[u.type].air && !this.keepFlying(u)) return;
     /* Units that rested heal */
     if (u.hp < MAX_HP && (u.moves === full || u.orders === 'Fortified'))
       u.hp = Math.min(MAX_HP, u.hp + (this.cityAt(u.pos) ? 3 : 1));
@@ -467,10 +504,7 @@ Game.prototype.upkeepCity = function (p, city) {
     } else {
       city.foodStored = r.foodBox;
       if (previous < r.foodBox)
-        this.notify(p, city.name + ' needs ' +
-                    (cityHas(city, 'Aqueduct') ? 'a Sewer System'
-                                               : 'an Aqueduct') +
-                    ' to grow.');
+        this.notify(p, city.name + ' needs an Aqueduct to grow.');
     }
   }
 
@@ -501,6 +535,7 @@ Game.prototype.upkeepCity = function (p, city) {
   city.turnStartShields = city.shieldsStored;
   city.turnStartCategory = prodCategory(city.production);
   city.bought = false;
+  city.sold = false;
 };
 
 Game.prototype.completeProduction = function (p, city) {
@@ -511,9 +546,7 @@ Game.prototype.completeProduction = function (p, city) {
       var info = UNIT[prod.id];
       /* Settlers take one citizen: wait for the city to grow */
       if (info.settler && city.size < 2) return;
-      var veteran = info.sea ? hasWonder(this, p, 'Lighthouse') :
-                    cityHas(city, 'Barracks') ||
-                    hasWonder(this, p, 'TerracottaArmy');
+      var veteran = cityHas(city, 'Barracks');
       city.shieldsStored -= cost;
       if (info.settler) city.size--;
       this.createUnit(p, prod.id, city.pos, city.id, veteran);
@@ -532,6 +565,7 @@ Game.prototype.completeProduction = function (p, city) {
         city.shieldsStored -= cost;
         city.improvements.push(prod.id);
         this.notify(p, city.name + ' builds ' + IMP[prod.id].name + '.');
+        this.emit({type: 'built', owner: p, city: city.id, prod: prod});
       }
       this.chooseDefaultProduction(city);
       break;
@@ -545,7 +579,7 @@ Game.prototype.completeProduction = function (p, city) {
       if (prod.id === 'Structural') ship.structurals++;
       else if (prod.id === 'Component') ship.components++;
       else ship.modules++;
-      this.notify(p, city.name + ' builds a ' + PART[prod.id].name + '.');
+      this.notify(p, city.name + ' builds an ' + PART[prod.id].name + '.');
       break;
     case 'wonder':
       var w = prod.id;
@@ -556,20 +590,21 @@ Game.prototype.completeProduction = function (p, city) {
       city.shieldsStored -= cost;
       city.wonders.push(w);
       this.worldWonders.push({wonder: w, owner: p, city: city.id});
-      var text = 'The ' + this.tribeName(p) + ' complete the ' +
-                 WONDER[w].name + ' in ' + city.name + '!';
+      var text = 'The ' + this.tribeName(p) + ' complete ' +
+                 theWonder(w) + ' in ' + city.name + '!';
       this.notifyAll(text, -1);
+      this.emit({type: 'built', owner: p, city: city.id, prod: prod});
       /* Nobody else can complete it now */
       this.cities.forEach(function (c) {
         if (c !== city && prodEq(c.production, prod)) {
-          this.notify(c.owner, c.name + ' can no longer build the ' +
-                      WONDER[w].name + '.');
+          this.notify(c.owner, c.name + ' can no longer build ' +
+                      theWonder(w) + '.');
           this.chooseDefaultProduction(c);
           if (c.owner !== p) this.refresh(c.owner);
         }
       }, this);
       this.chooseDefaultProduction(city);
-      if (w === 'NaturalHistoryMuseum') {
+      if (w === 'DarwinsVoyage') {
         this.grantNextTech(p);
         this.grantNextTech(p);
       }
@@ -605,7 +640,7 @@ Game.prototype.sellSomething = function (p) {
   best.city.improvements = best.city.improvements.filter(function (i) {
     return i !== best.imp;
   });
-  this.civs[p].gold += IMP[best.imp].cost;
+  this.civs[p].gold += sellPrice(best.imp);
   this.notify(p, 'Out of money: ' + IMP[best.imp].name + ' sold in ' +
               best.city.name + '.');
   return true;
@@ -647,6 +682,10 @@ Game.prototype.grantTech = function (p, t) {
   civ.techs.push(t);
   if (civ.researching === t) civ.researching = null;
   this.notify(p, 'Discovered ' + TECH[t].name + '.');
+  GOVERNMENTS.forEach(function (g) {
+    if (g.tech === t)
+      this.notify(p, 'You can change the government to ' + g.name + ' (g).');
+  }, this);
   /* The first civilization to understand Philosophy gets a free tech */
   if (t === 'Philosophy' && first) {
     this.notify(p, 'First to Philosophy: a free technology!');
@@ -677,39 +716,51 @@ Game.prototype.moveUnit = function (p, id, dx, dy) {
   if (to < 0) return 'out of map bounds';
 
   var info = UNIT[unit.type], onBoard = this.aboard(unit);
+  var city = this.cityAt(to), foreign = !!city && city.owner !== p;
+
+  /* Caravans and Diplomats do their work in foreign cities */
+  if (foreign && (info.trader || info.diplomat)) {
+    if (onBoard) return 'units must land before entering a city';
+    return info.trader ? this.tradeWith(p, unit, city)
+                       : this.infiltrate(p, unit, city);
+  }
 
   /* Attack? */
+  if (info.nuclear && (foreign || this.unitsAt(to).some(function (u) {
+        return u.owner !== p;
+      }))) return this.detonate(p, unit, to);
   if (this.units.some(function (u) { return u.owner !== p && u.pos === to; })) {
     if (onBoard) return 'units must land before attacking';
     return this.attack(p, unit, to);
   }
 
   /* Capture an empty city? */
-  var city = this.cityAt(to);
-  if (city && city.owner !== p) {
-    if (info.sea || info.attack === 0)
+  if (foreign) {
+    if (!isLand(info) || info.attack === 0)
       return 'only land military units can capture cities';
     if (onBoard) return 'units must land before capturing a city';
     return this.captureCity(p, unit, city);
   }
 
-  /* Ships may enter their own cities; land units may board a ship */
+  /* Ships may enter their own cities; land units may board a ship, and
+   * aircraft a Carrier */
   var target = this.map.at(to), ship = null;
-  if (!info.sea && target.type === 'Ocean' && !city) {
-    ship = this.shipWithRoom(p, to);
+  if (info.air && !city) ship = this.shipWithRoom(p, to, unit.type);
+  if (isLand(info) && target.type === 'Ocean' && !city) {
+    ship = this.shipWithRoom(p, to, unit.type);
     if (!ship)
       return this.units.some(function (u) {
         return u.owner === p && u.pos === to && UNIT[u.type].sea;
       }) ? 'there is no room on board' : 'cannot move over this kind of terrain';
   }
-  var walkable = info.sea ? target.type === 'Ocean' : target.type !== 'Ocean';
+  var walkable = info.air ? true : info.sea ? target.type === 'Ocean' : target.type !== 'Ocean';
   if (!walkable && !city && !ship) return 'cannot move over this kind of terrain';
 
   /* Roads cost a third of a move, railroads nothing. Cities count as both */
   var src = this.map.at(from);
   var inFrom = !!this.cityAt(from), inTo = !!city;
   var cost;
-  if (info.sea || ship) cost = MOVE_FRAC;
+  if (!isLand(info) || ship) cost = MOVE_FRAC;
   else if ((src.rail || inFrom) && (target.rail || inTo) &&
            (src.rail || target.rail)) cost = 0;
   else if ((src.road || inFrom) && (target.road || inTo)) cost = 1;
@@ -725,8 +776,10 @@ Game.prototype.moveUnit = function (p, id, dx, dy) {
   unit.orders = 'None';
   unit.work = 0;
   unit.ship = ship ? ship.id : null;
+  /* Landing refuels an aircraft */
+  if (info.air && (ship || city)) unit.airborne = 0;
   /* On board, units wait for the ship to reach land */
-  if (ship) unit.orders = 'Sentry';
+  if (ship && !info.air) unit.orders = 'Sentry';
   this.reveal(p, to, VISIBILITY);
   if (cargo.length > 0) this.sail(unit, cargo);
   return null;
@@ -746,7 +799,7 @@ Game.prototype.sail = function (ship, cargo) {
     }));
   cargo.forEach(function (u) {
     u.pos = ship.pos;
-    if (coast && u.orders === 'Sentry') u.orders = 'None';
+    if ((inCity || (coast && !UNIT[u.type].air)) && u.orders === 'Sentry') u.orders = 'None';
     if (inCity) u.ship = null;
   });
 };
@@ -758,14 +811,13 @@ Game.prototype.attackStrength = function (u) {
 Game.prototype.defenseStrength = function (d, a, pos) {
   var info = UNIT[d.type];
   var s = info.defense;
-  if (!info.sea) s *= terrainDefense(this.map.at(pos)) / 100;
+  if (isLand(info)) s *= terrainDefense(this.map.at(pos)) / 100;
   if (d.veteran) s *= 1.5;
   var city = this.cityAt(pos);
   if (d.orders === 'Fortified' || city) s *= 1.5;
   if (city && (cityHas(city, 'CityWalls') ||
                hasWonder(this, d.owner, 'GreatWall')) &&
-      !UNIT[a.type].sea) s *= 3;
-  if (info.antiMounted && UNIT[a.type].mounted) s *= 2;
+      isLand(UNIT[a.type]) && !UNIT[a.type].ignoresWalls) s *= 3;
   return s;
 };
 
@@ -775,7 +827,8 @@ Game.prototype.bestDefender = function (attacker, pos) {
   this.units.forEach(function (u) {
     if (u.owner === attacker.owner || u.pos !== pos) return;
     /* At sea the ships defend, not what they carry */
-    var s = sea && !UNIT[u.type].sea ? 0 : this.defenseStrength(u, attacker, pos);
+    var carried = sea && u.ship !== null && u.ship !== undefined;
+    var s = carried ? 0 : this.defenseStrength(u, attacker, pos);
     if (s > bs) { bs = s; best = u; }
   }, this);
   return best;
@@ -784,8 +837,10 @@ Game.prototype.bestDefender = function (attacker, pos) {
 Game.prototype.attack = function (p, a, pos) {
   var info = UNIT[a.type];
   if (info.attack === 0) return 'this unit cannot attack';
-  if (!info.sea && this.map.at(pos).type === 'Ocean')
+  if (isLand(info) && this.map.at(pos).type === 'Ocean')
     return 'land units cannot attack at sea';
+  if (info.seaOnly && !this.atSea(pos))
+    return 'submarines can only attack at sea';
   var defenders = this.unitsAt(pos).filter(function (u) {
     return u.owner !== p;
   });
@@ -798,7 +853,9 @@ Game.prototype.attack = function (p, a, pos) {
   while (a.hp > 0 && d.hp > 0) {
     if (Math.random() < pHit) d.hp--; else a.hp--;
   }
-  a.moves = Math.max(0, a.moves - MOVE_FRAC);
+  /* A bombing run takes the whole turn */
+  a.moves = info.air && info.ignoresWalls ? 0 :
+            Math.max(0, a.moves - MOVE_FRAC);
   a.orders = 'None';
   var removed = [], noteP, noteQ;
   var dn = UNIT[d.type].name, an = info.name;
@@ -834,6 +891,110 @@ Game.prototype.attack = function (p, a, pos) {
   return null;
 };
 
+/*** Caravans, Diplomats and Nuclear units: used up by what they do ***/
+
+/* Gold and science for a Caravan that reaches a foreign city: more the
+ * farther it is and the more both cities trade */
+Game.prototype.tradeWith = function (p, unit, city) {
+  var home = unit.home === null ? null : this.ownCity(p, unit.home);
+  if (!home) return 'this Caravan has no home city to trade for';
+  var bonus = Math.floor((this.map.distance(home.pos, city.pos) + 10) *
+                         (home.report.trade + city.report.trade) / 24);
+  this.removeUnit(unit.id);
+  this.civs[p].gold += bonus;
+  this.civs[p].scienceStored += bonus;
+  this.notify(p, 'Your Caravan from ' + home.name + ' trades in ' + city.name +
+              ': ' + bonus + ' gold and as much science.');
+  this.notify(city.owner, 'A Caravan of the ' + this.tribeName(p) +
+              ' trades in ' + city.name + '.');
+  this.refresh(p);
+  return null;
+};
+
+var CARAVAN_SHIELDS = 50;
+
+/* A Caravan in a city building a wonder adds its shields to it */
+Game.prototype.helpWonder = function (p, id) {
+  var unit = this.ownUnit(p, id);
+  if (!unit) return 'no such unit';
+  if (!UNIT[unit.type].trader) return 'only Caravans can help build wonders';
+  var city = this.cityAt(unit.pos);
+  if (!city || city.owner !== p || city.production.kind !== 'wonder')
+    return 'the Caravan must be in a city that is building a wonder';
+  this.removeUnit(id);
+  city.shieldsStored += CARAVAN_SHIELDS;
+  city.turnStartShields += CARAVAN_SHIELDS;
+  this.notify(p, 'The Caravan adds ' + CARAVAN_SHIELDS + ' shields to ' +
+              theWonder(city.production.id) + ' in ' + city.name + '.');
+  this.refresh(p);
+  return null;
+};
+
+/* A Diplomat steals a technology, once from each city; when there is
+ * nothing to steal it sabotages the production */
+Game.prototype.infiltrate = function (p, unit, city) {
+  var q = city.owner, civ = this.civs[p];
+  var stolenBy = city.stolenBy || (city.stolenBy = []);
+  var techs = stolenBy.indexOf(p) >= 0 ? [] :
+              this.civs[q].techs.filter(function (t) { return !hasTech(civ, t); });
+  this.removeUnit(unit.id);
+  if (techs.length > 0) {
+    stolenBy.push(p);
+    this.notify(p, 'Your Diplomat steals plans in ' + city.name + '!');
+    this.grantTech(p, techs[randInt(0, techs.length)]);
+    this.notify(q, 'A Diplomat of the ' + this.tribeName(p) +
+                ' stole a technology in ' + city.name + '!');
+  } else {
+    city.shieldsStored = city.turnStartShields = 0;
+    this.notify(p, 'Your Diplomat sabotages the production of ' + city.name +
+                '.');
+    this.notify(q, 'A Diplomat of the ' + this.tribeName(p) +
+                ' sabotaged the production of ' + city.name + '!');
+  }
+  this.refresh(p);
+  this.refresh(q);
+  return null;
+};
+
+/* A Nuclear unit destroys every unit on and around its target, and half of
+ * the citizens of a city there, unless an SDI Defense stops it */
+Game.prototype.detonate = function (p, unit, pos) {
+  var map = this.map, city = this.cityAt(pos), self = this;
+  var target = city ? city.owner : this.unitsAt(pos).filter(function (u) {
+    return u.owner !== p;
+  })[0].owner;
+  var shield = this.cities.filter(function (c) {
+    return c.owner !== p && cityHas(c, 'SDIDefense') &&
+           map.distance(c.pos, pos) <= 1;
+  })[0];
+  this.battles++;
+  this.emit({type: 'attack', attacker: unit, defender: {owner: target},
+             from: unit.pos, to: pos});
+  this.removeUnit(unit.id);
+  if (shield) {
+    this.notify(p, 'The SDI Defense of ' + shield.name +
+                ' destroyed your Nuclear unit.');
+    this.notify(shield.owner, 'The SDI Defense of ' + shield.name +
+                ' stopped a nuclear attack of the ' + this.tribeName(p) + '!');
+    this.refresh(p);
+    return null;
+  }
+  var dead = this.units.filter(function (u) {
+    return map.distance(u.pos, pos) <= 1;
+  });
+  var place = city ? city.name : 'the units of the ' + this.tribeName(target);
+  if (city) city.size = Math.max(1, Math.ceil(city.size / 2));
+  dead.forEach(function (u) { self.removeUnit(u.id); });
+  this.notifyAll('The ' + this.tribeName(p) + ' launch a nuclear attack on ' +
+                 place + '! ' + dead.length + ' units are destroyed.', -1);
+  this.civs.forEach(function (c) {
+    if (!c.alive) return;
+    self.refresh(c.id);
+    self.checkElimination(c.id);
+  });
+  return null;
+};
+
 Game.prototype.captureCity = function (p, unit, city) {
   unit.moves = Math.max(0, unit.moves - MOVE_FRAC);
   unit.pos = city.pos;
@@ -851,6 +1012,7 @@ Game.prototype.captureCity = function (p, unit, city) {
   city.shieldsStored = 0;
   city.turnStartShields = 0;
   city.bought = false;
+  city.sold = false;
   this.chooseDefaultProduction(city);
   city.turnStartCategory = prodCategory(city.production);
 
@@ -944,7 +1106,7 @@ Game.prototype.giveOrders = function (p, id, orders) {
   if (this.aboard(unit) && orders !== 'None' && orders !== 'Sentry')
     return 'not on board a ship';
   if (orders === 'Fortified') {
-    if (info.settler || info.sea) return 'this unit cannot fortify';
+    if (info.settler || !isLand(info)) return 'this unit cannot fortify';
   } else if (orders === 'Sentry') {
     /* Units sentried in a city board the next ship that sails */
   } else if (orders !== 'None') {
@@ -953,6 +1115,8 @@ Game.prototype.giveOrders = function (p, id, orders) {
       case 'BuildRoad':
         if (tr.road) return 'there is a road already';
         if (inCity) return 'cities have roads already';
+        if (tr.river && !hasTech(this.civs[p], 'BridgeBuilding'))
+          return 'roads over rivers need the Bridge Building technology';
         break;
       case 'BuildRailroad':
         if (!hasTech(this.civs[p], 'Railroad'))
@@ -1030,6 +1194,24 @@ Game.prototype.buyProduction = function (p, id) {
   return null;
 };
 
+/* Gold for selling an improvement: one for each shield it cost */
+function sellPrice(imp) { return IMP[imp].cost; }
+
+Game.prototype.sellImprovement = function (p, id, imp) {
+  var city = this.ownCity(p, id);
+  if (!city) return 'no such city';
+  if (!cityHas(city, imp)) return 'there is no such improvement here';
+  if (imp === 'Palace') return 'the Palace cannot be sold';
+  if (city.sold) return 'only one improvement can be sold per turn in a city';
+  city.improvements.splice(city.improvements.indexOf(imp), 1);
+  city.sold = true;
+  this.civs[p].gold += sellPrice(imp);
+  this.notify(p, IMP[imp].name + ' sold in ' + city.name + ' for ' +
+              sellPrice(imp) + ' gold.');
+  this.refresh(p);
+  return null;
+};
+
 Game.prototype.toggleTile = function (p, id, pos) {
   var city = this.ownCity(p, id);
   if (!city) return 'no such city';
@@ -1075,10 +1257,25 @@ Game.prototype.setResearch = function (p, t) {
 };
 
 Game.prototype.setRates = function (p, tax, lux) {
-  if (tax < 0 || lux < 0 || tax + lux > 10 || tax > MAX_RATE ||
-      lux > MAX_RATE || 10 - tax - lux > MAX_RATE) return 'invalid rates';
+  var max = maxRate(this.civs[p]);
+  if (tax < 0 || lux < 0 || tax + lux > 10 || tax > max ||
+      lux > max || 10 - tax - lux > max) return 'invalid rates';
   this.civs[p].taxRate = tax;
   this.civs[p].luxRate = lux;
+  this.refresh(p);
+  return null;
+};
+
+/* A revolution: the new government rules at once, with no anarchy */
+Game.prototype.setGovernment = function (p, id) {
+  var civ = this.civs[p], gov = GOVERNMENT[id];
+  if (!gov) return 'no such government';
+  if (civ.government === id) return 'that is our government already';
+  if (!canGovern(civ, id))
+    return gov.name + ' needs the ' + TECH[gov.tech].name + ' technology';
+  civ.government = id;
+  clampRates(civ);
+  this.notify(p, 'Revolution! Our government is now ' + gov.name + '.');
   this.refresh(p);
   return null;
 };

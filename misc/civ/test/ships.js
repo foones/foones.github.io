@@ -29,7 +29,7 @@ function rest() { g.units.forEach(function (u) { u.moves = g.fullMoves(u); }); }
 var ship = g.createUnit(0, 'Trireme', idx(10, 10), null, false);
 var a = g.createUnit(0, 'Militia', idx(9, 10), null, false);
 var b = g.createUnit(0, 'Settlers', idx(9, 11), null, false);
-var c = g.createUnit(0, 'Archers', idx(9, 9), null, false);
+var c = g.createUnit(0, 'Legion', idx(9, 9), null, false);
 
 check('militia boards the ship', move(a, ship.pos) === null && a.ship === ship.id &&
       a.orders === 'Sentry' && g.aboard(a));
@@ -75,10 +75,10 @@ g.units = [];
 var port = idx(9, 15);
 var city = newCity(0, 0, port, 'Port', P('unit', 'Militia'), true);
 g.cities.push(city);
-var s2 = g.createUnit(0, 'Caravel', port, null, false);
+var s2 = g.createUnit(0, 'Sail', port, null, false);
 var u1 = g.createUnit(0, 'Militia', port, null, false);
-var u2 = g.createUnit(0, 'Archers', port, null, false);
-var u3 = g.createUnit(0, 'Spearmen', port, null, false);
+var u2 = g.createUnit(0, 'Legion', port, null, false);
+var u3 = g.createUnit(0, 'Phalanx', port, null, false);
 g.giveOrders(0, u1.id, 'Sentry');
 g.giveOrders(0, u2.id, 'Sentry');
 g.giveOrders(0, u3.id, 'Fortified');

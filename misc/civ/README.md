@@ -1,8 +1,13 @@
 # civ (browser version)
 
-A single-player JavaScript port of the Rust game in `../civ`: the same
-rules, map generator, computer players and text-mode screens, drawn with the
-same 8x16 bitmap font on a canvas.
+A single-player JavaScript game that began as a port of the Rust game in
+`../civ`: the same map generator, computer players and text-mode screens, drawn
+with the same 8x16 bitmap font on a canvas.
+
+The civilizations, leaders, cities, units, technologies, improvements and
+wonders are those of the original Sid Meier's Civilization (1991), with its
+names, costs and requirements. There is no diplomacy or pollution here, so what depended on them has another effect (the civilopedia
+lists them all).
 
 ## Playing
 
@@ -10,6 +15,17 @@ Open `index.html` in a browser (double-clicking it works: there is nothing
 to build or serve). Choose a civilization, your name and the number of
 civilizations (3-7), and press `Enter`. Everything is played with the
 keyboard; `?` or `F1` opens the civilopedia with the rules and every key.
+
+- `Enter` ends the turn.
+- `v` views your city closest to the cursor. There, `x` sells an improvement
+  (one per city and turn, for 1 gold per shield it cost).
+- `z` shows the bare terrain, without cities, units or roads.
+- `g` changes the government, at once and without anarchy, among those whose
+  technology you know.
+- The leader of each civilization greets you the first time you see one of
+  its units.
+- When a city finishes an improvement or a wonder, a box announces it and then
+  takes you to the city to choose what it builds next.
 
 The game is saved in the browser's local storage at the start of each of
 your turns. When you open the page again, you can continue it or start a
@@ -30,8 +46,8 @@ make some strokes thicker than others). The choice is remembered.
 
 ## Ships
 
-Ships carry land units: Trireme 2, Caravel 3, Frigate 2, Galleon 4,
-Transport 8 (Ironclads, Destroyers and Battleships carry none). Move a land
+Ships carry land units: Trireme 2, Sail 3, Frigate 4, Transport 8 (the other
+ships carry none; Carriers carry 8 aircraft). Move a land
 unit onto your ship at sea, or sentry it (`s`) in a city so that it boards
 the next ship sailing from there. Units on board travel with the ship and
 wake up when it enters a city or ends its move next to land (`x` wakes them
@@ -39,12 +55,20 @@ at any time). They cannot attack from the ship, do not defend it, and drown
 if it sinks. The computer players use ships to settle other islands once
 their own is full, and to look for such islands.
 
+## Aircraft, Caravans and Diplomats
+
+Fighters and Nuclear units must end every turn in a city or on a Carrier, and
+Bombers every second turn, or they crash. Caravans trade by moving into a
+foreign city, or add 50 shields to a wonder in one of yours (`H`). Diplomats
+steal a technology by moving into a foreign city (once per city; then they
+sabotage its production). The computer players build and use all of these too.
+
 ## Files
 
 | File | Contents |
 | --- | --- |
 | `js/font.js` | The CP437 bitmap font |
-| `js/tables.js` | Technologies, buildings, wonders, units and civilizations (generated from the Rust tables) |
+| `js/tables.js` | Technologies, buildings, wonders, units and civilizations of Civ 1 |
 | `js/rules.js` | Production, research, terrain, the spaceship |
 | `js/map.js` | The cylindrical map and its random generator |
 | `js/economy.js` | What each city works and produces |
@@ -61,4 +85,7 @@ They run in Node (18 or later), without a browser:
 
     node test/aigame.js [turns] [civs] [width] [height]   # computer players only
     node test/ui.js                                       # drives the interface with key presses
+    node test/civ1.js                                     # tables, city keys, alerts, new units
+    node test/aiunits.js                                  # computer players with aircraft, Caravans...
+    node test/government.js                               # governments and greetings
     node test/ships.js                                    # loading, sailing and unloading ships
