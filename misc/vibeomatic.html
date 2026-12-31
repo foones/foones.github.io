@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>vibe-o-matic</title>
+<style>
+  :root { color-scheme: light dark; --bg: #f4f5f0; --fg: #1b1f1a; --dim: #656b61; --name: #a3261b; --line: #cfd3c8; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #171a17; --fg: #e4e7de; --dim: #949b8f; --name: #ff8d78; --line: #353a34; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0 auto; max-width: 52rem; padding: 2rem 1.25rem 4rem; background: var(--bg); color: var(--fg);
+         font: 1.0625rem/1.5 Charter, "Bitstream Charter", "Sitka Text", Cambria, Georgia, serif; }
+  header { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; justify-content: space-between; }
+  h1 { margin: 0; font-size: 1.25rem; }
+  button { font: inherit; font-size: 1rem; color: inherit; background: none; border: 1px solid var(--dim);
+           border-radius: 4px; padding: .3rem .8rem; cursor: pointer; }
+  button:hover { border-color: var(--name); color: var(--name); }
+  button:focus-visible { outline: 2px solid var(--name); outline-offset: 2px; }
+  p { margin: 0; overflow-wrap: break-word; }
+  b { color: var(--name); }
+  #now { font-size: clamp(1.5rem, 4.6vw, 2.3rem); line-height: 1.28; min-height: 7.7em; padding: 2.5rem 0 2rem; text-wrap: pretty; }
+  #old p { padding: .7rem 0; border-top: 1px solid var(--line); color: var(--dim); }
+</style>
+</head>
+<body>
+<header>
+  <h1>vibe-o-matic</h1>
+  <div>
+    <button id="next" type="button">Ship another</button>
+    <button id="pause" type="button">Pause</button>
+  </div>
+</header>
+<main>
+  <p id="now"></p>
+  <div id="old"></div>
+</main>
+
+<script>
+// Each thing is [description, stems used to build the project's name].
+// {X} expands to a random alternative of GRAM.X; "a(n) " is resolved at the end.
+const THINGS = [
+  ["{CLang} compiler", ["cc", "comp", "fil", "gen"]],
+  ["{CLang} compiler", ["cc", "comp", "fil", "gen"]],
+  ["{CLang}-to-{CLang} transpiler", ["pile", "lift", "morph"]],
+  ["{CLang} interpreter", ["eval", "terp", "vm"]],
+  ["{Web}browser", ["brow", "tab", "surf"]],
+  ["{Web}browser engine", ["brow", "blink", "paint"]],
+  ["CSS layout engine", ["flex", "box", "css"]],
+  ["{Posix}operating system", ["os", "nix", "kern"]],
+  ["{Posix}microkernel", ["kern", "ring", "os"]],
+  ["{Posix}shell", ["sh", "pipe", "shell"]],
+  ["Git implementation", ["git", "blob", "merge"]],
+  ["{Sql}database", ["db", "base", "sql"]],
+  ["vector database", ["vec", "db", "embed"]],
+  ["graph database", ["graph", "node", "db"]],
+  ["key-value store", ["kv", "store", "log"]],
+  ["TCP/IP stack", ["net", "tcp", "syn"]],
+  ["HTTP/3 server", ["quic", "http", "serve"]],
+  ["TLS 1.3 implementation", ["tls", "seal", "crypt"]],
+  ["SMT solver", ["sat", "smt", "solve"]],
+  ["SAT solver", ["sat", "cdcl", "solve"]],
+  ["proof assistant", ["prove", "qed", "lem"]],
+  ["dependently typed {Dsl}", ["pi", "type", "lang"]],
+  ["regex engine", ["rex", "match", "glob"]],
+  ["garbage collector", ["gc", "sweep", "heap"]],
+  ["memory allocator", ["alloc", "heap", "page"]],
+  ["JavaScript runtime", ["js", "run", "loop"]],
+  ["WebAssembly runtime", ["wasm", "run", "vm"]],
+  ["container runtime", ["box", "pod", "run"]],
+  ["Kubernetes operator", ["kube", "pod", "helm"]],
+  ["hypervisor", ["visor", "virt", "vm"]],
+  ["bootloader", ["boot", "load", "init"]],
+  ["build system", ["build", "make", "forge"]],
+  ["package manager", ["pkg", "pack", "crate"]],
+  ["text editor", ["edit", "vi", "buf"]],
+  ["terminal emulator", ["term", "tty", "pty"]],
+  ["spreadsheet", ["cell", "sheet", "calc"]],
+  ["PDF renderer", ["pdf", "page", "glyph"]],
+  ["video codec", ["codec", "frame", "vid"]],
+  ["ray tracer", ["ray", "trace", "lux"]],
+  ["physics engine", ["phys", "body", "force"]],
+  ["{Console} emulator", ["emu", "boy", "rom"]],
+  ["Doom port", ["doom", "imp", "wad"]],
+  ["chess engine", ["chess", "mate", "rook"]],
+  ["inference engine", ["infer", "llm", "tensor"]],
+  ["agent orchestration framework", ["agent", "swarm", "mux"]],
+  ["MCP server", ["mcp", "tool", "ctx"]],
+  ["coding agent", ["code", "agent", "pilot"]],
+  ["static analyzer", ["lint", "scan", "check"]],
+  ["fuzzer", ["fuzz", "crash", "fault"]],
+  ["borrow checker for {CLang}", ["borrow", "own", "check"]],
+  ["distributed consensus protocol", ["raft", "quorum", "sync"]],
+  ["blockchain", ["chain", "block", "coin"]],
+  ["filesystem", ["fs", "inode", "disk"]],
+  ["LaTeX engine", ["tex", "kern", "glyph"]],
+  ["compiler backend", ["ir", "gen", "ssa"]],
+  ["theorem prover", ["prove", "qed", "lem"]],
+  ["window manager", ["wm", "tile", "pane"]],
+  ["to-do list", ["do", "task", "list"]]
+];
+
+const NAME_PRE = ["nano", "pico", "femto", "atto", "tiny", "micro", "mini", "zero", "hyper", "ultra", "omni",
+  "ferro", "oxi", "rusty", "vibe", "open", "lean", "neo", "turbo", "flux", "meta", "proto", "quasi", "astro", "un", "re", "co"];
+const NAME_POST = ["ium", "ix", "ly", "ify", "ctl", "kit", "forge", "-rs", "-ng", "-zero", "hub", "ZK", "2", "et", "ino", "ella", "OS", ".ai"];
+
+const GRAM = {
+  S: [
+    "a(n) {P} written in {L}",
+    "a(n) {P} written in {L}",
+    "a(n) {P} written in {L} and {Verified}",
+    "a(n) {P} written in {L} and {Verified} {For}",
+    "a(n) {P} written in {L} and {Verified} {For}",
+    "a(n) {P} {For}, written in {L}",
+    "a(n) {P} written in {L} that {Does}",
+    "a(n) {P} written in {L} that {Does}",
+    "a(n) {P} with {Feat} and {Feat}, written in {L}",
+    "a(n) {P} with {Feat}, {Verified}",
+    "a(n) {P} that {Does} and {Does}",
+    "a(n) {P} that compiles to {Target}, with {Feat}",
+    "a(n) {P} that runs entirely {Inside}, written in {L}",
+    "a(n) {P} that runs entirely {Inside} and {Does}",
+    "a(n) {P} in {N} lines of {L}, with no dependencies other than {Dep}",
+    "a(n) {P} written {ByWhom}, {Boast}",
+    "a(n) {P} written in {L} {ByWhom}",
+    "a(n) {P} written in {L}, {Boast}",
+    "a(n) {P} whose {Part} is {Weirdly}",
+    "a(n) {Rewrite} {Known} in {L}, {Boast}",
+    "a(n) {Rewrite} {Known} in {L}, {Verified}",
+    "a(n) {Rewrite} {Known} in {L} {For}",
+    "a(n) drop-in replacement for {Known}, written in {L}, that {Does}"
+  ],
+  P: ["{T}", "{Adj} {T}", "{Adj} {T}", "{Adj}, {Adj} {T}", "{Adj}, {Adj} {T}"],
+  Adj: ["blazingly fast", "zero-copy", "zero-dependency", "lock-free", "memory-safe", "GPU-accelerated", "local-first",
+    "AI-native", "agentic", "self-hosting", "self-healing", "post-quantum", "privacy-preserving", "type-safe",
+    "formally verified", "bare-metal", "fully homomorphic", "content-addressed", "purely functional", "serverless",
+    "cache-oblivious", "constant-time", "wait-free", "capability-based", "energy-aware", "differentiable",
+    "multi-tenant", "production-ready", "opinionated", "minimalist", "SIMD-accelerated", "air-gapped", "reversible",
+    "CRDT-based", "incremental", "deterministic", "cloud-native", "no-std", "token-efficient", "linearly typed",
+    "actor-based", "quantum-ready", "headless", "single-binary", "human-readable", "bidirectional", "event-sourced"],
+  Web: ["", "W3C-compliant ", "WCAG-compliant "],
+  Posix: ["", "POSIX-compliant ", "mostly POSIX-compliant "],
+  Sql: ["", "ACID-compliant ", "PostgreSQL-compatible ", "columnar "],
+  Dsl: ["shell language", "query language", "markup language", "configuration language", "assembly language"],
+  Console: ["Game Boy", "Nintendo 64", "PlayStation", "Commodore 64", "ZX Spectrum", "Atari 2600", "PDP-11"],
+  CLang: ["C", "C", "C++", "Rust", "COBOL", "Python", "TypeScript", "Fortran", "Zig", "Haskell", "Pascal", "Prolog", "Lua",
+    "Go", "ALGOL 68", "Scheme", "Brainfuck", "Java", "OCaml", "APL", "Verilog"],
+  L: ["Rust", "Rust", "Rust", "Rust", "safe Rust", "100% safe Rust", "Zig", "Zig", "Go", "C", "C89", "OCaml", "Haskell",
+    "Lean 4", "Lean 4", "Gallina, the programming language of Rocq,", "Agda", "Cubical Agda", "Idris 2", "F*", "Dafny",
+    "Ada/SPARK", "Erlang", "Elixir", "Gleam", "TypeScript", "type-level TypeScript", "Mojo", "Koka", "Roc", "Odin",
+    "Futhark, a data-parallel functional language,", "Prolog", "Datalog", "APL", "Forth", "COBOL", "Fortran 77", "Bash",
+    "pure SQL", "x86-64 assembly", "RISC-V assembly", "hand-rolled WebAssembly", "Scratch", "Excel formulas", "awk",
+    "PostScript", "CSS", "Typst", "Nix", "Standard ML", "Twelf, an implementation of the logical framework LF,",
+    "Unison, a content-addressed language,", "C++ templates", "Emacs Lisp", "the untyped lambda calculus", "TLA+"],
+  Verified: ["verified in {Prover}", "verified in {Prover}", "formally verified in {Prover}",
+    "proved correct in {Prover}", "extracted from a {Size} proof in {Prover}", "model-checked in TLA+",
+    "verified end to end in {Prover}", "verified in {Prover} modulo {Axioms}"],
+  Prover: ["Lean", "Lean", "Lean 4", "Rocq", "Rocq", "Isabelle/HOL", "Agda", "Cubical Agda", "F*", "Dafny", "HOL4", "ACL2",
+    "Iris, a separation logic framework for Rocq,", "Metamath", "Mizar", "Verus", "Homotopy Type Theory"],
+  Size: ["200,000-line", "12-line", "machine-generated", "constructive", "sorry-free", "4 GB"],
+  Axioms: ["three axioms", "one sorry", "function extensionality", "the axiom of choice", "417 admitted lemmas",
+    "the correctness of the parser", "univalence"],
+  For: ["for embedded systems", "for embedded systems", "for the edge", "for microcontrollers", "for RISC-V",
+    "for air-gapped environments", "for autonomous agents", "for smart fridges", "for safety-critical avionics",
+    "for the Raspberry Pi Pico", "for the Commodore 64", "for multi-agent workflows", "for low-Earth orbit",
+    "for e-ink displays", "for the post-GPU era", "for trusted execution environments", "for hard real-time systems",
+    "for Plan 9", "for the ESP32", "for people who miss Lisp machines", "for regulated industries", "for smart toasters"],
+  Does: ["boots in under {Ms}", "fits in {Tiny}", "fits in a QR code", "compiles itself in {Ms}", "speaks MCP natively",
+    "exposes everything as a filesystem", "stores all its state in a Merkle tree", "stores all its state in SQLite",
+    "runs Doom", "outperforms {Known} by {X} on a single benchmark", "rewrites its own source code at runtime",
+    "uses algebraic effects for error handling", "schedules threads with a local LLM", "heals its own memory leaks",
+    "resolves merge conflicts with CRDTs", "explains its segfaults in natural language", "JIT-compiles to {Target}",
+    "generates a zero-knowledge proof of every keystroke", "never allocates", "replaces the scheduler with a swarm of agents",
+    "treats undefined behavior as a type error", "synchronizes over Bluetooth", "type-checks in linear time",
+    "guarantees termination", "supports time-travel debugging", "falls back to a language model on cache misses"],
+  Ms: ["3 ms", "40 microseconds", "one clock cycle", "200 ms", "a single frame"],
+  Tiny: ["4 KB", "512 bytes", "a boot sector", "the L1 cache", "64 KB of RAM", "a single context window"],
+  X: ["3x", "47x", "1.02x", "10,000x", "two orders of magnitude"],
+  Feat: ["algebraic effects", "first-class continuations", "zero-cost abstractions", "zero-knowledge proofs",
+    "built-in vector search", "hot code reloading", "a custom SSA-based IR", "native MCP support", "a borrow checker",
+    "linear types", "refinement types", "homomorphic encryption", "a tracing JIT", "a Vim mode", "a plugin system based on WebAssembly",
+    "a CRDT-based undo history", "io_uring support", "an LLM-powered garbage collector", "gradual typing", "a TUI",
+    "deterministic simulation testing", "work-stealing concurrency", "semantic versioning enforced by the type system",
+    "end-to-end encryption", "bit-for-bit reproducible builds", "an effect system", "quantum-resistant signatures",
+    "persistent memory for agents", "Byzantine fault tolerance", "row polymorphism", "a dark mode"],
+  Target: ["WebAssembly", "eBPF", "LLVM IR", "MLIR", "RISC-V", "Verilog", "Brainfuck", "WebGPU shaders", "SQL", "Minecraft redstone",
+    "a single regular expression", "interaction nets", "JavaScript", "PDP-11 machine code", "FPGA bitstreams", "CSS"],
+  Inside: ["in the browser", "in kernel space", "inside a GPU shader", "inside SQLite", "in eBPF", "inside a PDF",
+    "inside a TrueType font", "in the TypeScript type system", "in 640 KB of RAM", "inside a Docker health check",
+    "inside an Excel spreadsheet", "in the UEFI firmware", "inside a Cloudflare Worker", "inside a Git hook",
+    "in the Linux page cache", "inside Emacs", "on a smart light bulb", "in DNS records"],
+  N: ["200", "499", "1,000", "about 300", "fewer than 100", "1.4 million", "350,000", "65,536"],
+  Dep: ["libc", "SQLite", "Chromium", "the Linux kernel", "left-pad", "a working internet connection", "LLVM", "Electron",
+    "an API key", "a 70-billion-parameter model", "CUDA", "the axiom of choice"],
+  ByWhom: ["entirely by AI agents over a weekend", "from scratch by {Agents} in {Time}", "by {Agents} in {Time}",
+    "in a single prompt", "overnight by {Agents}", "without a human ever reading the code"],
+  Agents: ["16 parallel agents", "a swarm of autonomous agents", "a team of 128 subagents", "one agent in a while loop",
+    "two agents that review each other's code", "a hierarchy of planner and worker agents"],
+  Time: ["36 hours", "one weekend", "eleven days", "a single afternoon", "4 billion tokens", "one lunch break"],
+  Boast: ["with 100% test coverage", "with 14,000 passing tests, all of them generated", "with a 90-page README",
+    "with full support for emoji in identifiers", "running {X} faster than {Known}", "now with 11 GitHub stars",
+    "passing 99.7% of the official conformance suite", "with a formal semantics to be added in v2",
+    "and already deprecated in favor of its successor", "ready for production since this morning",
+    "with bindings for 23 languages", "guided by category theory", "inspired by a tweet", "with no unsafe blocks outside of main"],
+  Part: ["type system", "scheduler", "parser", "test suite", "configuration format", "error handling", "documentation", "license", "logo"],
+  Weirdly: ["Turing-complete", "verified in {Prover}", "a monoid in the category of endofunctors", "written in {L}",
+    "a fine-tuned language model", "generated at runtime by {Agents}", "a CRDT", "decidable", "compiled to {Target}",
+    "derived from first principles in {Prover}"],
+  Rewrite: ["from-scratch rewrite of", "clean-room reimplementation of", "faithful port of", "bug-for-bug compatible rewrite of",
+    "spiritual successor to", "memory-safe rewrite of", "GPU-native reimplementation of", "minimalist reimagining of"],
+  Known: ["SQLite", "Git", "Redis", "FFmpeg", "Postgres", "the Linux kernel", "LLVM", "GCC", "Emacs", "Vim", "tmux", "curl",
+    "Kubernetes", "Docker", "Chromium", "nginx", "TeX", "Excel", "Photoshop", "systemd", "OpenSSL", "Z3", "CompCert", "seL4",
+    "jq", "grep", "React", "NumPy", "Windows 95", "HyperCard", "Winamp", "Minesweeper", "GNU Coreutils", "bc", "left-pad"]
+};
+
+const pick = a => a[Math.floor(Math.random() * a.length)];
+
+function expand(text, thing, used) {
+  return text.replace(/\{(\w+)\}/g, (_, key) => {
+    if (key === "T") return expand(thing[0], thing, used);
+    const fresh = GRAM[key].filter(x => !used.has(x));
+    const alt = pick(fresh.length ? fresh : GRAM[key]);
+    if (alt) used.add(alt);
+    return expand(alt, thing, used);
+  });
+}
+
+// "an" before vowel sounds, including acronyms that are spelled out.
+const AN = /^(?:[aeioAEIO](?!ne-|u)|un(?!i)|(?:MCP|SMT|HTTP|LLM|LLVM)\b)/;
+
+function tidy(s) {
+  return s.replace(/a\(n\) (\S+)/g, (_, w) => (AN.test(w) ? "an " : "a ") + w)
+          .replace(/,(?=[,.])/g, "");
+}
+
+// Reject sentences that repeat themselves ("verified ... verified").
+const MAY_REPEAT = new Set(["with", "that", "from", "rust", "than", "the", "and", "for", "its", "all"]);
+function repeats(s) {
+  const seen = new Set();
+  return (s.toLowerCase().match(/[a-z]{3,}/g) || []).some(w => {
+    if (MAY_REPEAT.has(w)) return false;
+    const stem = w.slice(0, 6);
+    return seen.has(stem) || !seen.add(stem);
+  });
+}
+
+function mkName(stems) {
+  const stem = pick(stems);
+  if (Math.random() < 0.7) return pick(NAME_PRE) + stem;
+  return stem + pick(NAME_POST);
+}
+
+function vibe() {
+  for (;;) {
+    const thing = pick(THINGS), start = pick(GRAM.S);
+    const body = tidy(expand(start, thing, new Set()) + ".");
+    // Templates that never mention the thing get a neutral name.
+    const stems = start.includes("{P}") ? thing[1] : ["core", "lib", "kit", "base", "stack", "ware"];
+    if (!repeats(body)) return { name: mkName(stems), body };
+  }
+}
+
+if (typeof document !== "undefined") {
+  const $ = id => document.getElementById(id);
+  const PERIOD = 6000, KEEP = 60;
+  let timer = null;
+
+  const ship = () => {
+    const now = $("now"), old = $("old");
+    if (now.hasChildNodes()) {
+      const p = document.createElement("p");
+      p.append(...now.childNodes);
+      old.prepend(p);
+      if (old.children.length > KEEP) old.lastChild.remove();
+    }
+    const { name, body } = vibe(), b = document.createElement("b");
+    b.textContent = name;
+    now.append(b, " is " + body);
+  };
+  const play = on => {
+    clearInterval(timer);
+    timer = on ? setInterval(ship, PERIOD) : null;
+    $("pause").textContent = on ? "Pause" : "Resume";
+  };
+
+  $("next").onclick = () => { ship(); if (timer) play(true); };
+  $("pause").onclick = () => play(!timer);
+  ship();
+  play(true);
+}
+</script>
+</body>
+</html>
